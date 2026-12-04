@@ -1,0 +1,60 @@
+"""
+FastAPI 教程项目 - 应用入口
+教程要点:
+  - lifespan 管理应用生命周期（启动时建表）
+  - include_router 注册路由模块
+  - 自定义异常处理
+  - 中间件添加
+"""
+
+import time
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+
+from app.routers import todos, users
+
+
+app = FastAPI(
+    title="FastAPI Todo 教程",
+    description="一个覆盖 FastAPI 核心功能的教程项目",
+    version="0.1.0",
+)
+
+
+# ---- 中间件: 记录请求耗时 ----
+
+@app.middleware("http")
+async def add_process_time_header(request: Request, call_next):
+    start = time.perf_counter()
+    response = await call_next(request)
+    process_time = time.perf_counter() - start
+    response.headers["X-Process-Time"] = f"{process_time:.4f}"
+    return response
+
+
+# ---- 注册路由 ----
+
+app.include_router(users.router)
+app.include_router(todos.router)
+
+
+# ---- 根路由 ----
+
+@app.get("/", tags=["首页"])
+async def root():
+    return {
+        "message": "欢迎使用 FastAPI Todo 教程",
+        "docs": "/docs",
+        "redoc": "/redoc",
+    }
+
+
+# ---- 全局异常处理 ----
+
+@app.exception_handler(Exception)
+async def global_exception_handler(request: Request, exc: Exception):
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "服务器内部错误，请稍后重试"},
+    )
