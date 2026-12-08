@@ -48,6 +48,24 @@
 ##  启动方式
 ```zsh
   source .venv/bin/activate
-  uvicorn app.main:app --reload
+  uv run uvicorn app.main:app --reload
 ```
   然后访问 http://localhost:8000/docs 即可看到交互式 API 文档，可以直接在页面上注册用户、登录获取 Token、创建和管理 Todo。
+
+## Alembic 常用命令
+```zsh  
+  # 查看当前迁移版本
+  alembic current
+
+  # 修改 models.py 后，自动生成迁移
+  alembic revision --autogenerate -m "add xxx column"
+
+  # 执行所有未应用的迁移
+  alembic upgrade head
+
+  # 回退一个版本
+  alembic downgrade -1
+
+  # 查看迁移历史
+  alembic history
+```

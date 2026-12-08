@@ -10,6 +10,7 @@ FastAPI 教程项目 - 应用入口
 import time
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.routers import todos, users
@@ -19,6 +20,14 @@ app = FastAPI(
     title="FastAPI Todo 教程",
     description="一个覆盖 FastAPI 核心功能的教程项目",
     version="0.1.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
 
 
