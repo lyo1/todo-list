@@ -18,6 +18,16 @@ export interface RegisterPayload {
   password: string
 }
 
+export interface ForgotPasswordResponse {
+  message: string
+  /** 仅本地开发（后端未配置 SMTP）时返回，方便直接打开重置链接 */
+  reset_url: string | null
+}
+
+export interface MessageResponse {
+  message: string
+}
+
 export function register(payload: RegisterPayload) {
   return client.post<UserResponse>('/auth/register', payload)
 }
@@ -33,4 +43,17 @@ export function login(username: string, password: string) {
 
 export function getMe() {
   return client.get<UserResponse>('/auth/me')
+}
+
+/** 申请重置密码：后端会给注册邮箱发送一次性重置链接 */
+export function forgotPassword(email: string) {
+  return client.post<ForgotPasswordResponse>('/auth/forgot-password', { email })
+}
+
+/** 用邮件里的令牌设置新密码 */
+export function resetPassword(token: string, newPassword: string) {
+  return client.post<MessageResponse>('/auth/reset-password', {
+    token,
+    new_password: newPassword,
+  })
 }

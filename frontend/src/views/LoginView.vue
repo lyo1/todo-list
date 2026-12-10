@@ -53,6 +53,9 @@ async function handleLogin() {
             placeholder="请输入密码"
           />
         </div>
+        <div class="forgot-row">
+          <router-link to="/forgot-password">忘记密码？</router-link>
+        </div>
         <p v-if="error" class="error">{{ error }}</p>
         <button type="submit" :disabled="loading">
           {{ loading ? '登录中...' : '登录' }}
@@ -124,6 +127,16 @@ button:hover:not(:disabled) {
 button:disabled {
   opacity: 0.6;
   cursor: not-allowed;
+}
+.forgot-row {
+  text-align: right;
+  margin-top: -0.4rem;
+  margin-bottom: 0.2rem;
+}
+.forgot-row a {
+  color: #4a90d9;
+  font-size: 0.88rem;
+  text-decoration: none;
 }
 .error {
   color: #e74c3c;

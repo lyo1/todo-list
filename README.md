@@ -11,6 +11,7 @@
 - **拖拽排序**：分组间、分组内待办均可拖拽排序；跨分组移动待办自动落到目标分组末尾
 - **项目封面与描述**：创建/编辑项目时可上传封面图片，填写描述
 - **JWT 认证**：注册 / 登录，接口基于 Bearer Token 鉴权
+- **找回密码**：注册邮箱接收一次性重置链接（30 分钟有效、用后即废）；本地未配置 SMTP 时链接会直接显示在页面上，方便调试
 
 ## 技术栈
 
@@ -31,6 +32,8 @@ Todo-Demo/
 │   │   ├── models.py        # ORM 模型
 │   │   ├── schemas.py       # Pydantic 请求/响应模型
 │   │   ├── auth.py          # JWT 签发与校验、密码哈希
+│   │   ├── password_reset.py # 重置令牌签发 / 校验 / 作废
+│   │   ├── mailer.py        # 重置密码邮件（SMTP，未配置时打印链接）
 │   │   ├── deps.py          # 依赖注入（获取当前用户 / 项目归属校验）
 │   │   └── routers/         # users / workspaces / projects / groups / todos / uploads
 │   ├── alembic/versions/    # 数据库迁移
@@ -42,7 +45,7 @@ Todo-Demo/
 ├── frontend/                # Vue 3 + Vite 前端
 │   ├── src/
 │   │   ├── api/             # axios 封装与各模块接口
-│   │   ├── views/           # WorkspacesView / TodosView / Login / Register
+│   │   ├── views/           # WorkspacesView / TodosView / Login / Register / ForgotPassword / ResetPassword
 │   │   ├── stores/auth.ts   # 登录态
 │   │   └── router/
 │   ├── package.json
@@ -93,6 +96,16 @@ npm run dev
 | `SECRET_KEY` | `your-secret-key-change-in-production` | JWT 签名密钥，**生产环境务必修改** |
 | `ALGORITHM` | `HS256` | JWT 签名算法 |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | `30` | Token 有效期（分钟） |
+| `RESET_TOKEN_EXPIRE_MINUTES` | `30` | 找回密码链接有效期（分钟） |
+| `FRONTEND_BASE_URL` | `http://localhost:5173` | 重置链接指向的前端地址，需与前端实际访问域名一致 |
+| `RESET_REQUEST_COOLDOWN_SECONDS` | `60` | 同一邮箱两次申请重置的最小间隔（秒） |
+| `SMTP_HOST` / `SMTP_PORT` | 空 / `587` | 发信服务器；`SMTP_HOST` 为空时视为本地开发，不发信、直接返回重置链接 |
+| `SMTP_USER` / `SMTP_PASSWORD` | 空 | SMTP 登录账号（不需要认证可留空） |
+| `SMTP_FROM` | 空 | 发件人地址，配置后才会真正发信 |
+| `SMTP_USE_TLS` | `true` | 587 端口：连接后用 STARTTLS 升级加密 |
+| `SMTP_SSL` | `false` | 465 端口：直接 SSL 连接，此时 `SMTP_USE_TLS` 设为 `false` |
+
+> 本地开发把 `backend/.env.example` 复制成 `backend/.env` 填写即可（`.env` 不入库）；Docker 部署则把同样的变量写在项目根目录 `.env` 或部署平台的环境变量里。`SMTP_HOST`、`SMTP_FROM` 留空时是开发模式：不发信，重置链接直接打印在日志并显示在页面上。
 
 ### 前端（构建时注入，`VITE_` 前缀）
 
