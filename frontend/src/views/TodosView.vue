@@ -641,7 +641,7 @@ watch(projectId, async () => {
 
     <div v-if="loading" class="loading">加载中...</div>
     <div
-      v-else-if="groupedSections.every((s) => s.todos.length === 0)"
+      v-else-if="groups.length === 0 && filteredTodos.length === 0"
       class="empty"
     >
       {{ todos.length === 0 ? '暂无待办事项' : '没有符合条件的待办' }}

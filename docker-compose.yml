@@ -14,6 +14,8 @@ services:
       SECRET_KEY: ${SECRET_KEY:-please-change-this-secret-key}
       DATABASE_URL: sqlite:////app/data/todo.db
       ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-30}
+      # CORS 白名单，逗号分隔；公网部署时设为前端实际访问地址
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
       # SQLite 为单文件写入，默认 1 个 worker；改用 PostgreSQL 后可调大
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-1}
     volumes:
