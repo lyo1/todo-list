@@ -4,11 +4,107 @@ Pydantic 模式 - 请求/响应数据验证
   - 用 BaseModel 定义请求体和响应体
   - 用 model_config 控制序列化行为
   - 区分创建模式(输入)和响应模式(输出)
+
+层级: Workspace → Project → (Group →) Todo
 """
 
 from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field
+
+
+# ---- Workspace 模式 ----
+
+class WorkspaceCreate(BaseModel):
+    """创建工作区的请求体"""
+    name: str = Field(min_length=1, max_length=100, examples=["我的工作区"])
+
+
+class WorkspaceUpdate(BaseModel):
+    """更新工作区的请求体"""
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+
+
+class WorkspaceResponse(BaseModel):
+    """工作区响应模型"""
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    sort_order: int
+    created_at: datetime
+    owner_id: int
+
+
+class WorkspaceReorder(BaseModel):
+    """工作区拖拽排序的请求体"""
+    ordered_ids: list[int] = Field(min_length=1, description="重排后的工作区 id 列表，按先后顺序排列")
+
+
+# ---- Project 模式 ----
+
+class ProjectCreate(BaseModel):
+    """创建项目的请求体"""
+    name: str = Field(min_length=1, max_length=100, examples=["官网改版"])
+    workspace_id: int = Field(description="所属工作区 id")
+    description: str | None = Field(default=None, max_length=500, description="项目描述")
+    cover: str | None = Field(default=None, max_length=500, description="项目封面路径，如 /uploads/xxx.jpg")
+
+
+class ProjectUpdate(BaseModel):
+    """更新项目的请求体"""
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    description: str | None = Field(default=None, max_length=500)
+    cover: str | None = Field(default=None, max_length=500)
+
+
+class ProjectResponse(BaseModel):
+    """项目响应模型"""
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    description: str | None
+    cover: str | None
+    sort_order: int
+    created_at: datetime
+    workspace_id: int
+
+
+class ProjectReorder(BaseModel):
+    """项目拖拽排序的请求体（在指定工作区内重排）"""
+    ordered_ids: list[int] = Field(min_length=1, description="重排后的项目 id 列表，按先后顺序排列")
+
+
+# ---- Group 模式 ----
+
+class GroupCreate(BaseModel):
+    """创建分组的请求体"""
+    name: str = Field(min_length=1, max_length=100, examples=["工作"])
+    project_id: int = Field(description="所属项目 id")
+
+
+class GroupUpdate(BaseModel):
+    """更新分组的请求体"""
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+
+
+class GroupResponse(BaseModel):
+    """分组响应模型"""
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    sort_order: int
+    created_at: datetime
+    owner_id: int
+    project_id: int | None
+
+
+class GroupReorder(BaseModel):
+    """分组拖拽排序的请求体"""
+    project_id: int = Field(description="所属项目 id")
+    ordered_ids: list[int] = Field(min_length=1, description="重排后的分组 id 列表，按先后顺序排列")
 
 
 # ---- Todo 模式 ----
@@ -18,6 +114,8 @@ class TodoCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200, examples=["买牛奶"])
     description: str | None = Field(default=None, max_length=500, examples=["去超市买两盒牛奶"])
     priority: int = Field(default=1, ge=1, le=5, description="优先级 1-5")
+    group_id: int | None = Field(default=None, description="所属分组 id，不传或 null 表示未分组")
+    project_id: int = Field(description="所属项目 id")
 
 
 class TodoUpdate(BaseModel):
@@ -26,6 +124,7 @@ class TodoUpdate(BaseModel):
     description: str | None = None
     completed: bool | None = None
     priority: int | None = Field(default=None, ge=1, le=5)
+    group_id: int | None = Field(default=None, description="移动到指定分组，null 表示移到未分组")
 
 
 class TodoResponse(BaseModel):
@@ -40,10 +139,14 @@ class TodoResponse(BaseModel):
     sort_order: int
     created_at: datetime
     owner_id: int
+    group_id: int | None
+    project_id: int | None
 
 
 class TodoReorder(BaseModel):
-    """拖拽排序的请求体 - 按数组顺序重排"""
+    """分组内拖拽排序的请求体 - 在指定分组内按数组顺序重排"""
+    project_id: int = Field(description="所属项目 id")
+    group_id: int | None = Field(description="目标分组 id，null 表示未分组")
     ordered_ids: list[int] = Field(min_length=1, description="重排后的 todo id 列表，按先后顺序排列")
 
 

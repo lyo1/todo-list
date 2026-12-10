@@ -58,3 +58,17 @@ def auth_headers(client):
     })
     token = resp.json()["access_token"]
     return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def default_project_id(client, auth_headers):
+    """为测试用户建一个默认工作区 + 项目，返回 project_id"""
+    ws = client.post(
+        "/workspaces/", json={"name": "测试工作区"}, headers=auth_headers
+    ).json()
+    proj = client.post(
+        "/projects/",
+        json={"name": "测试项目", "workspace_id": ws["id"]},
+        headers=auth_headers,
+    ).json()
+    return proj["id"]

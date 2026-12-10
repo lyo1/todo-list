@@ -8,12 +8,14 @@ FastAPI 教程项目 - 应用入口
 """
 
 import time
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 
-from app.routers import todos, users
+from app.routers import groups, projects, todos, uploads, users, workspaces
 
 
 app = FastAPI(
@@ -45,7 +47,16 @@ async def add_process_time_header(request: Request, call_next):
 # ---- 注册路由 ----
 
 app.include_router(users.router)
+app.include_router(workspaces.router)
+app.include_router(projects.router)
+app.include_router(groups.router)
 app.include_router(todos.router)
+app.include_router(uploads.router)
+
+# ---- 静态文件: 上传的封面图片 ----
+_UPLOAD_DIR = Path(__file__).resolve().parent.parent / "uploads"
+_UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/uploads", StaticFiles(directory=str(_UPLOAD_DIR)), name="uploads")
 
 
 # ---- 根路由 ----

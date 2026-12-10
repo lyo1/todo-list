@@ -1,8 +1,10 @@
 import axios from 'axios'
 import router from '../router'
 
+export const API_BASE = 'http://localhost:8000'
+
 const client = axios.create({
-  baseURL: 'http://localhost:8000',
+  baseURL: API_BASE,
 })
 
 client.interceptors.request.use((config) => {

@@ -9,12 +9,16 @@ export interface Todo {
   sort_order: number
   created_at: string
   owner_id: number
+  group_id: number | null
+  project_id: number | null
 }
 
 export interface TodoCreate {
   title: string
   description?: string | null
   priority?: number
+  group_id?: number | null
+  project_id: number
 }
 
 export interface TodoUpdate {
@@ -22,17 +26,20 @@ export interface TodoUpdate {
   description?: string | null
   completed?: boolean
   priority?: number
+  group_id?: number | null
 }
 
 export interface ListParams {
+  project_id: number
   completed?: boolean | null
   priority?: number | null
   skip?: number
   limit?: number
 }
 
-export function listTodos(params: ListParams = {}) {
+export function listTodos(params: ListParams) {
   const query: Record<string, string> = {}
+  query.project_id = String(params.project_id)
   if (params.completed !== undefined && params.completed !== null)
     query.completed = String(params.completed)
   if (params.priority !== undefined && params.priority !== null)
@@ -58,6 +65,10 @@ export function deleteTodo(id: number) {
   return client.delete(`/todos/${id}`)
 }
 
-export function reorderTodos(orderedIds: number[]) {
-  return client.post<Todo[]>('/todos/reorder', { ordered_ids: orderedIds })
+export function reorderTodos(projectId: number, groupId: number | null, orderedIds: number[]) {
+  return client.post<Todo[]>('/todos/reorder', {
+    project_id: projectId,
+    group_id: groupId,
+    ordered_ids: orderedIds,
+  })
 }
