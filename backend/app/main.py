@@ -7,6 +7,7 @@ FastAPI 教程项目 - 应用入口
   - 中间件添加
 """
 
+import os
 import time
 from pathlib import Path
 
@@ -26,7 +27,7 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=os.getenv("CORS_ORIGINS", "http://localhost:5173").split(","),
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
