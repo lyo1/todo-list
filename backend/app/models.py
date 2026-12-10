@@ -105,3 +105,22 @@ class Todo(Base):
     owner: Mapped["User"] = relationship(back_populates="todos")
     project: Mapped["Project | None"] = relationship(back_populates="todos")
     group: Mapped["Group | None"] = relationship(back_populates="todos")
+
+
+class PasswordResetToken(Base):
+    """找回密码的一次性令牌
+
+    只存令牌的 SHA-256 摘要，明文令牌仅出现在邮件链接里；
+    使用后写入 used_at，超过 expires_at 即失效。
+    """
+
+    __tablename__ = "password_reset_tokens"
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    expires_at: Mapped[datetime] = mapped_column()
+    used_at: Mapped[datetime | None] = mapped_column(default=None, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+    user: Mapped["User"] = relationship()

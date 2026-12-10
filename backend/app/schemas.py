@@ -184,3 +184,28 @@ class UserResponse(BaseModel):
 class Token(BaseModel):
     access_token: str
     token_type: str = "bearer"
+
+
+# ---- 找回密码模式 ----
+
+class ForgotPasswordRequest(BaseModel):
+    """申请重置密码的请求体"""
+    email: EmailStr = Field(examples=["zhangsan@example.com"])
+
+
+class ForgotPasswordResponse(BaseModel):
+    """申请结果 - 无论邮箱是否存在都返回同样的提示，避免暴露账号"""
+    message: str
+    # 仅当后端未配置 SMTP（本地开发）时返回重置链接，方便直接调试；线上配置 SMTP 后为 null
+    reset_url: str | None = None
+
+
+class ResetPasswordRequest(BaseModel):
+    """用令牌设置新密码的请求体"""
+    token: str = Field(min_length=1, max_length=200)
+    new_password: str = Field(min_length=6, max_length=100)
+
+
+class MessageResponse(BaseModel):
+    """通用的消息响应"""
+    message: str
