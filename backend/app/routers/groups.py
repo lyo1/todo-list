@@ -1,17 +1,18 @@
 """
 分组路由 - CRUD 操作与排序
 要点:
-  - 分组归属于用户，数据隔离
+  - 分组归属于项目（project 作用域），通过项目校验归属当前用户
   - 删除分组时其下待办移入「未分组」（group_id 置空），不删除待办本身
-  - 分组支持拖拽排序
+  - 分组支持拖拽排序（项目内独立排序）
 """
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.auth import get_current_user
 from app.database import get_db
+from app.deps import get_project_for_user
 from app.models import Group, Todo, User
 from app.schemas import GroupCreate, GroupReorder, GroupResponse, GroupUpdate
 
@@ -31,14 +32,20 @@ def create_group(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """创建一个分组，自动追加到分组列表末尾"""
+    """创建一个分组，自动追加到项目的分组列表末尾"""
+    get_project_for_user(db, group_in.project_id, current_user.id)
     max_order = (
         db.query(func.max(Group.sort_order))
-        .filter(Group.owner_id == current_user.id)
+        .filter(Group.project_id == group_in.project_id)
         .scalar()
     )
     next_order = (max_order or 0) + 1
-    group = Group(name=group_in.name, owner_id=current_user.id, sort_order=next_order)
+    group = Group(
+        name=group_in.name,
+        owner_id=current_user.id,
+        project_id=group_in.project_id,
+        sort_order=next_order,
+    )
     db.add(group)
     db.commit()
     db.refresh(group)
@@ -47,13 +54,15 @@ def create_group(
 
 @router.get("/", response_model=list[GroupResponse])
 def list_groups(
+    project_id: int = Query(description="所属项目 id"),
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """获取当前用户的全部分组，按 sort_order 排序"""
+    """获取指定项目下的全部分组，按 sort_order 排序"""
+    get_project_for_user(db, project_id, current_user.id)
     return (
         db.query(Group)
-        .filter(Group.owner_id == current_user.id)
+        .filter(Group.project_id == project_id)
         .order_by(Group.sort_order.asc(), Group.created_at.desc())
         .all()
     )
@@ -96,18 +105,19 @@ def reorder_groups(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """按给定 id 顺序批量重排当前用户的分组（拖拽排序写回）"""
+    """按给定 id 顺序批量重排指定项目下的分组（拖拽排序写回）"""
+    get_project_for_user(db, body.project_id, current_user.id)
     ordered_ids = body.ordered_ids
     if len(ordered_ids) != len(set(ordered_ids)):
         raise HTTPException(status_code=400, detail="ordered_ids 不能包含重复 id")
 
     groups = (
         db.query(Group)
-        .filter(Group.owner_id == current_user.id, Group.id.in_(ordered_ids))
+        .filter(Group.project_id == body.project_id, Group.id.in_(ordered_ids))
         .all()
     )
     if len(groups) != len(ordered_ids):
-        raise HTTPException(status_code=400, detail="存在不属于当前用户的分组 id")
+        raise HTTPException(status_code=400, detail="存在不属于该项目的分组 id")
 
     group_map = {g.id: g for g in groups}
     for index, group_id in enumerate(ordered_ids):
@@ -117,7 +127,7 @@ def reorder_groups(
 
     return (
         db.query(Group)
-        .filter(Group.owner_id == current_user.id)
+        .filter(Group.project_id == body.project_id)
         .order_by(Group.sort_order.asc(), Group.created_at.desc())
         .all()
     )

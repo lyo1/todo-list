@@ -6,14 +6,15 @@ export interface Group {
   sort_order: number
   created_at: string
   owner_id: number
+  project_id: number | null
 }
 
-export function listGroups() {
-  return client.get<Group[]>('/groups/')
+export function listGroups(projectId: number) {
+  return client.get<Group[]>('/groups/', { params: { project_id: projectId } })
 }
 
-export function createGroup(name: string) {
-  return client.post<Group>('/groups/', { name })
+export function createGroup(name: string, projectId: number) {
+  return client.post<Group>('/groups/', { name, project_id: projectId })
 }
 
 export function updateGroup(id: number, name: string) {
@@ -24,6 +25,9 @@ export function deleteGroup(id: number) {
   return client.delete(`/groups/${id}`)
 }
 
-export function reorderGroups(orderedIds: number[]) {
-  return client.post<Group[]>('/groups/reorder', { ordered_ids: orderedIds })
+export function reorderGroups(projectId: number, orderedIds: number[]) {
+  return client.post<Group[]>('/groups/reorder', {
+    project_id: projectId,
+    ordered_ids: orderedIds,
+  })
 }

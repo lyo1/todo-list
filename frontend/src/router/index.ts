@@ -16,7 +16,13 @@ const router = createRouter({
     },
     {
       path: '/',
-      name: 'Todos',
+      name: 'Workspaces',
+      component: () => import('../views/WorkspacesView.vue'),
+      meta: { requiresAuth: true },
+    },
+    {
+      path: '/projects/:projectId',
+      name: 'ProjectTodos',
       component: () => import('../views/TodosView.vue'),
       meta: { requiresAuth: true },
     },

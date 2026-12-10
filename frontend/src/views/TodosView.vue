@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, computed } from 'vue'
+import { ref, onMounted, computed, watch } from 'vue'
 import {
   listTodos,
   createTodo,
@@ -8,125 +8,166 @@ import {
   reorderTodos,
   type Todo,
   type TodoCreate,
+  type ListParams,
 } from '../api/todos'
+import {
+  listGroups,
+  createGroup,
+  updateGroup,
+  deleteGroup,
+  reorderGroups,
+  type Group,
+} from '../api/groups'
+import { getProject } from '../api/projects'
 import { authState, clearAuth, fetchUser } from '../stores/auth'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import TodoItem from '../components/TodoItem.vue'
 
 const router = useRouter()
+const route = useRoute()
+
+// ---- 当前项目上下文 ----
+const projectId = computed(() => {
+  const raw = route.params.projectId
+  const n = Array.isArray(raw) ? Number(raw[0]) : Number(raw)
+  return Number.isInteger(n) && n > 0 ? n : null
+})
+const projectName = ref('')
+const projectError = ref(false)
+
+// ---- 数据 ----
 const todos = ref<Todo[]>([])
+const groups = ref<Group[]>([])
 const loading = ref(false)
+
 const filterCompleted = ref<string>('all')
 const filterPriority = ref<string>('all')
 
+// ---- 新建待办 ----
 const newTitle = ref('')
 const newDescription = ref('')
 const newPriority = ref(1)
+const newGroupId = ref<number | null>(null)
 const showAddForm = ref(false)
 const adding = ref(false)
 
+// ---- 编辑待办 ----
 const editingTodo = ref<Todo | null>(null)
 const editTitle = ref('')
 const editDescription = ref('')
 const editPriority = ref(1)
+const editGroupId = ref<number | null>(null)
 
+// ---- 分组管理 ----
+const showAddGroup = ref(false)
+const newGroupName = ref('')
+const addingGroup = ref(false)
+const editingGroupKey = ref<string | null>(null)
+const editingGroupName = ref('')
+
+// ---- 折叠 ----
+const collapsed = ref<Set<string>>(new Set())
+
+function toggleCollapse(key: string) {
+  if (collapsed.value.has(key)) collapsed.value.delete(key)
+  else collapsed.value.add(key)
+}
+function isCollapsed(key: string) {
+  return collapsed.value.has(key)
+}
+
+// ---- 统计 ----
 const stats = computed(() => {
   const total = todos.value.length
   const done = todos.value.filter((t) => t.completed).length
   return { total, done, pending: total - done }
 })
 
-// 仅在未筛选时允许拖拽排序，避免只重排可见子集而打乱被隐藏项的顺序
+// 仅在未筛选时允许待办拖拽排序，避免只重排可见子集而打乱被隐藏项的顺序
 const canReorder = computed(
   () => filterCompleted.value === 'all' && filterPriority.value === 'all',
 )
 
-// ---- 拖拽排序 ----
-const dragId = ref<number | null>(null)
-const dragOverId = ref<number | null>(null)
-const dragOverPos = ref<'before' | 'after' | null>(null)
-// 用于丢弃过期请求的结果，避免快速连续拖拽时旧响应覆盖新顺序
-let reorderGen = 0
+// 应用筛选后的待办
+const filteredTodos = computed(() => {
+  let list = todos.value
+  if (filterCompleted.value !== 'all')
+    list = list.filter((t) => String(t.completed) === filterCompleted.value)
+  if (filterPriority.value !== 'all')
+    list = list.filter((t) => String(t.priority) === filterPriority.value)
+  return list
+})
 
-function onDragStart(todo: Todo, e: DragEvent) {
-  dragId.value = todo.id
-  if (e.dataTransfer) {
-    e.dataTransfer.effectAllowed = 'move'
-    e.dataTransfer.setData('text/plain', String(todo.id))
-  }
+interface GroupSection {
+  key: string
+  groupId: number | null
+  name: string
+  isUngrouped: boolean
+  todos: Todo[]
 }
 
-function onDragOver(todo: Todo, e: DragEvent) {
-  e.preventDefault()
-  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
-  if (!canReorder.value || dragId.value === null || dragId.value === todo.id) {
-    dragOverId.value = null
-    dragOverPos.value = null
+// 按分组组织：「未分组」固定在最左侧，其后是真实分组（按 sort_order）
+const groupedSections = computed<GroupSection[]>(() => {
+  const ungrouped: GroupSection = {
+    key: 'ungrouped',
+    groupId: null,
+    name: '未分组',
+    isUngrouped: true,
+    todos: filteredTodos.value
+      .filter((t) => t.group_id === null)
+      .sort((a, b) => a.sort_order - b.sort_order),
+  }
+  const groupSections: GroupSection[] = groups.value
+    .slice()
+    .sort((a, b) => a.sort_order - b.sort_order)
+    .map((g) => ({
+      key: String(g.id),
+      groupId: g.id,
+      name: g.name,
+      isUngrouped: false,
+      todos: filteredTodos.value
+        .filter((t) => t.group_id === g.id)
+        .sort((a, b) => a.sort_order - b.sort_order),
+    }))
+  return [ungrouped, ...groupSections]
+})
+
+// ---- 加载 ----
+async function loadProject() {
+  if (projectId.value === null) {
+    projectError.value = true
+    projectName.value = ''
     return
   }
-  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
-  dragOverPos.value = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
-  dragOverId.value = todo.id
-}
-
-function onDrop(todo: Todo, e: DragEvent) {
-  e.preventDefault()
-  const fromId = dragId.value
-  const pos = dragOverPos.value
-  clearDragState()
-  if (!canReorder.value || fromId === null || fromId === todo.id || pos === null) return
-  moveItem(fromId, todo.id, pos)
-}
-
-function onDragEnd() {
-  clearDragState()
-}
-
-function clearDragState() {
-  dragId.value = null
-  dragOverId.value = null
-  dragOverPos.value = null
-}
-
-function moveItem(fromId: number, targetId: number, position: 'before' | 'after') {
-  const list = [...todos.value]
-  const fromIdx = list.findIndex((t) => t.id === fromId)
-  if (fromIdx === -1) return
-  const [moved] = list.splice(fromIdx, 1)
-  let targetIdx = list.findIndex((t) => t.id === targetId)
-  if (targetIdx === -1) return
-  if (position === 'after') targetIdx += 1
-  list.splice(targetIdx, 0, moved)
-  void persistOrder(list)
-}
-
-async function persistOrder(list: Todo[]) {
-  const gen = ++reorderGen
-  todos.value = list // 乐观更新，先让视图响应
   try {
-    const { data } = await reorderTodos(list.map((t) => t.id))
-    if (gen === reorderGen) todos.value = data
+    const { data } = await getProject(projectId.value)
+    projectName.value = data.name
+    projectError.value = false
   } catch {
-    // 写回失败则回滚为服务端最新顺序
-    if (gen === reorderGen) await load()
+    projectError.value = true
+    projectName.value = ''
   }
 }
 
-async function load() {
-  loading.value = true
+async function load(showLoading = true) {
+  if (projectId.value === null) return
+  if (showLoading) loading.value = true
   try {
-    const params: Record<string, any> = { limit: 100 }
+    const pid = projectId.value
+    const params: ListParams = { project_id: pid, limit: 100 }
     if (filterCompleted.value !== 'all')
       params.completed = filterCompleted.value === 'true'
     if (filterPriority.value !== 'all')
       params.priority = Number(filterPriority.value)
-    const { data } = await listTodos(params)
-    todos.value = data
+    const [g, t] = await Promise.all([listGroups(pid), listTodos(params)])
+    groups.value = g.data
+    todos.value = t.data
   } finally {
-    loading.value = false
+    if (showLoading) loading.value = false
   }
 }
 
+// ---- 待办 CRUD ----
 async function handleAdd() {
   if (!newTitle.value.trim()) return
   adding.value = true
@@ -134,6 +175,8 @@ async function handleAdd() {
     const payload: TodoCreate = {
       title: newTitle.value.trim(),
       priority: newPriority.value,
+      group_id: newGroupId.value,
+      project_id: projectId.value as number,
     }
     if (newDescription.value.trim()) {
       payload.description = newDescription.value.trim()
@@ -143,7 +186,7 @@ async function handleAdd() {
     newDescription.value = ''
     newPriority.value = 1
     showAddForm.value = false
-    await load()
+    await load(false)
   } finally {
     adding.value = false
   }
@@ -151,13 +194,13 @@ async function handleAdd() {
 
 async function handleToggle(todo: Todo) {
   await updateTodo(todo.id, { completed: !todo.completed })
-  await load()
+  await load(false)
 }
 
 async function handleDelete(todo: Todo) {
   if (!confirm(`确定删除「${todo.title}」吗？`)) return
   await deleteTodo(todo.id)
-  await load()
+  await load(false)
 }
 
 function startEdit(todo: Todo) {
@@ -165,6 +208,7 @@ function startEdit(todo: Todo) {
   editTitle.value = todo.title
   editDescription.value = todo.description || ''
   editPriority.value = todo.priority
+  editGroupId.value = todo.group_id
 }
 
 async function handleEditSave() {
@@ -173,13 +217,276 @@ async function handleEditSave() {
     title: editTitle.value.trim(),
     description: editDescription.value.trim() || null,
     priority: editPriority.value,
+    group_id: editGroupId.value,
   })
   editingTodo.value = null
-  await load()
+  await load(false)
 }
 
 function cancelEdit() {
   editingTodo.value = null
+}
+
+// ---- 分组管理 ----
+async function handleAddGroup() {
+  const name = newGroupName.value.trim()
+  if (!name) return
+  addingGroup.value = true
+  try {
+    await createGroup(name, projectId.value as number)
+    newGroupName.value = ''
+    showAddGroup.value = false
+    await load(false)
+  } finally {
+    addingGroup.value = false
+  }
+}
+
+function startEditGroup(section: GroupSection) {
+  if (section.isUngrouped) return
+  editingGroupKey.value = section.key
+  editingGroupName.value = section.name
+}
+
+async function handleEditGroupSave() {
+  const key = editingGroupKey.value
+  const name = editingGroupName.value.trim()
+  if (!key || !name) {
+    editingGroupKey.value = null
+    return
+  }
+  const id = Number(key)
+  try {
+    await updateGroup(id, name)
+  } finally {
+    editingGroupKey.value = null
+    await load(false)
+  }
+}
+
+function cancelEditGroup() {
+  editingGroupKey.value = null
+}
+
+async function handleDeleteGroup(section: GroupSection) {
+  if (section.isUngrouped) return
+  if (
+    !confirm(
+      `确定删除分组「${section.name}」吗？该分组下的待办将移入「未分组」。`,
+    )
+  )
+    return
+  await deleteGroup(section.groupId as number)
+  await load(false)
+}
+
+// ---- 待办拖拽：分组内排序 + 跨分组移动 ----
+const dragTodoId = ref<number | null>(null)
+const dragFromGroupId = ref<number | null>(null)
+const dragOverTodoId = ref<number | null>(null)
+const dragOverPos = ref<'before' | 'after' | null>(null)
+const dragHoverGroupId = ref<number | null>(null)
+let todoReorderGen = 0
+
+function clearTodoDragOver() {
+  dragOverTodoId.value = null
+  dragOverPos.value = null
+}
+function clearTodoDragState() {
+  dragTodoId.value = null
+  dragFromGroupId.value = null
+  dragOverTodoId.value = null
+  dragOverPos.value = null
+  dragHoverGroupId.value = null
+}
+
+function onTodoDragStart(todo: Todo, e: DragEvent) {
+  if (!canReorder.value) {
+    e.preventDefault()
+    return
+  }
+  dragTodoId.value = todo.id
+  dragFromGroupId.value = todo.group_id
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', String(todo.id))
+  }
+}
+
+function onTodoDragOver(todo: Todo, groupId: number | null, e: DragEvent) {
+  e.preventDefault()
+  e.stopPropagation()
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
+  if (!canReorder.value || dragTodoId.value === null || dragTodoId.value === todo.id) {
+    clearTodoDragOver()
+    return
+  }
+  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+  dragOverPos.value = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+  dragOverTodoId.value = todo.id
+  dragHoverGroupId.value = groupId
+}
+
+function onTodoDrop(todo: Todo, _groupId: number | null, e: DragEvent) {
+  e.preventDefault()
+  e.stopPropagation()
+  const fromId = dragTodoId.value
+  const fromGid = dragFromGroupId.value
+  const pos = dragOverPos.value
+  clearTodoDragState()
+  if (!canReorder.value || fromId === null || fromId === todo.id || pos === null) return
+  dropOnTodo(todo, pos, fromId, fromGid)
+}
+
+function onTodoDragEnd() {
+  clearTodoDragState()
+}
+
+// 拖到分组空白区域 → 移动到该分组末尾
+function onGroupAreaDragOver(groupId: number | null, e: DragEvent) {
+  e.preventDefault()
+  if (!canReorder.value || dragTodoId.value === null) return
+  dragHoverGroupId.value = groupId
+  clearTodoDragOver()
+}
+function onGroupAreaDrop(groupId: number | null, e: DragEvent) {
+  e.preventDefault()
+  const fromId = dragTodoId.value
+  const fromGid = dragFromGroupId.value
+  clearTodoDragState()
+  if (!canReorder.value || fromId === null) return
+  if (fromGid === groupId) return // 同组末尾无变化
+  dropOnGroupEnd(groupId, fromId, fromGid)
+}
+
+// 计算目标分组的新顺序（含被移动项），并写回
+function dropOnTodo(
+  target: Todo,
+  pos: 'before' | 'after',
+  fromId: number,
+  fromGid: number | null,
+) {
+  const toGid = target.group_id
+  const targetList = filteredTodos.value
+    .filter((t) => t.group_id === toGid)
+    .sort((a, b) => a.sort_order - b.sort_order)
+  let ordered = targetList.map((t) => t.id)
+  if (fromGid === toGid) ordered = ordered.filter((id) => id !== fromId)
+  const idx = ordered.indexOf(target.id)
+  if (idx === -1) return
+  const insertAt = pos === 'after' ? idx + 1 : idx
+  ordered.splice(insertAt, 0, fromId)
+  void persistTodoMove(fromId, fromGid, toGid, ordered)
+}
+
+function dropOnGroupEnd(
+  toGid: number | null,
+  fromId: number,
+  fromGid: number | null,
+) {
+  const targetList = filteredTodos.value
+    .filter((t) => t.group_id === toGid)
+    .sort((a, b) => a.sort_order - b.sort_order)
+  const ordered = targetList.map((t) => t.id)
+  ordered.push(fromId)
+  void persistTodoMove(fromId, fromGid, toGid, ordered)
+}
+
+function applyLocalMove(toGid: number | null, ordered: number[]) {
+  const orderMap = new Map<number, number>(ordered.map((id, i) => [id, i]))
+  todos.value = todos.value.map((t) =>
+    orderMap.has(t.id)
+      ? { ...t, group_id: toGid, sort_order: orderMap.get(t.id) as number }
+      : t,
+  )
+}
+
+async function persistTodoMove(
+  fromId: number,
+  fromGid: number | null,
+  toGid: number | null,
+  ordered: number[],
+) {
+  const gen = ++todoReorderGen
+  applyLocalMove(toGid, ordered) // 乐观更新
+  try {
+    if (fromGid !== toGid) {
+      await updateTodo(fromId, { group_id: toGid }) // 跨分组先改归属
+    }
+    const { data } = await reorderTodos(projectId.value as number, toGid, ordered)
+    if (gen === todoReorderGen) todos.value = data
+  } catch {
+    if (gen === todoReorderGen) await load(false)
+  }
+}
+
+// ---- 分组排序拖拽 ----
+const dragGroupId = ref<number | null>(null)
+const dragOverGroupId = ref<number | null>(null)
+const dragOverGroupPos = ref<'before' | 'after' | null>(null)
+let groupReorderGen = 0
+
+function clearGroupDragState() {
+  dragGroupId.value = null
+  dragOverGroupId.value = null
+  dragOverGroupPos.value = null
+}
+
+function onGroupDragStart(group: Group, e: DragEvent) {
+  dragGroupId.value = group.id
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', String(group.id))
+  }
+}
+
+function onGroupDragOver(group: Group, e: DragEvent) {
+  e.preventDefault()
+  if (dragGroupId.value === null || dragGroupId.value === group.id) {
+    dragOverGroupId.value = null
+    dragOverGroupPos.value = null
+    return
+  }
+  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+  dragOverGroupPos.value = e.clientX < rect.left + rect.width / 2 ? 'before' : 'after'
+  dragOverGroupId.value = group.id
+}
+
+function onGroupDrop(group: Group, e: DragEvent) {
+  e.preventDefault()
+  e.stopPropagation()
+  const fromId = dragGroupId.value
+  const pos = dragOverGroupPos.value
+  clearGroupDragState()
+  if (fromId === null || fromId === group.id || pos === null) return
+  moveGroup(fromId, group.id, pos)
+}
+
+function onGroupDragEnd() {
+  clearGroupDragState()
+}
+
+function moveGroup(fromId: number, targetId: number, pos: 'before' | 'after') {
+  const list = [...groups.value]
+  const fromIdx = list.findIndex((g) => g.id === fromId)
+  if (fromIdx === -1) return
+  const [moved] = list.splice(fromIdx, 1)
+  let targetIdx = list.findIndex((g) => g.id === targetId)
+  if (targetIdx === -1) return
+  if (pos === 'after') targetIdx += 1
+  list.splice(targetIdx, 0, moved)
+  void persistGroupOrder(list)
+}
+
+async function persistGroupOrder(list: Group[]) {
+  const gen = ++groupReorderGen
+  groups.value = list // 乐观更新
+  try {
+    const { data } = await reorderGroups(projectId.value as number, list.map((g) => g.id))
+    if (gen === groupReorderGen) groups.value = data
+  } catch {
+    if (gen === groupReorderGen) await load(false)
+  }
 }
 
 function handleLogout() {
@@ -189,6 +496,14 @@ function handleLogout() {
 
 onMounted(async () => {
   await fetchUser()
+  await loadProject()
+  await load()
+})
+
+watch(projectId, async () => {
+  await loadProject()
+  groups.value = []
+  todos.value = []
   await load()
 })
 </script>
@@ -196,18 +511,27 @@ onMounted(async () => {
 <template>
   <div class="app-layout">
     <header class="app-header">
-      <h1>Todo 管理</h1>
+      <h1 class="crumb">
+        <router-link to="/" class="crumb-link">工作区</router-link>
+        <span class="crumb-sep">/</span>
+        <span>{{ projectName || '加载中...' }}</span>
+      </h1>
       <div class="user-info">
         <span v-if="authState.user">{{ authState.user.username }}</span>
         <button class="btn-link" @click="handleLogout">退出</button>
       </div>
     </header>
 
+    <div v-if="projectError" class="project-error">
+      项目不存在或无权访问。<router-link to="/" class="btn-link">返回工作区列表</router-link>
+    </div>
+
+    <template v-if="!projectError">
     <div class="toolbar">
       <div class="filters">
         <label>
           状态：
-          <select v-model="filterCompleted" @change="load">
+          <select v-model="filterCompleted" @change="load(false)">
             <option value="all">全部</option>
             <option value="false">未完成</option>
             <option value="true">已完成</option>
@@ -215,7 +539,7 @@ onMounted(async () => {
         </label>
         <label>
           优先级：
-          <select v-model="filterPriority" @change="load">
+          <select v-model="filterPriority" @change="load(false)">
             <option value="all">全部</option>
             <option v-for="p in 5" :key="p" :value="String(p)">{{ p }}</option>
           </select>
@@ -250,6 +574,13 @@ onMounted(async () => {
             <option v-for="p in 5" :key="p" :value="p">{{ p }}</option>
           </select>
         </label>
+        <label>
+          分组：
+          <select v-model="newGroupId">
+            <option :value="null">未分组</option>
+            <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option>
+          </select>
+        </label>
         <button type="submit" :disabled="adding" class="btn-primary">
           {{ adding ? '添加中...' : '添加' }}
         </button>
@@ -274,6 +605,13 @@ onMounted(async () => {
               <option v-for="p in 5" :key="p" :value="p">{{ p }}</option>
             </select>
           </div>
+          <div class="form-group">
+            <label for="edit-group">分组</label>
+            <select id="edit-group" v-model="editGroupId">
+              <option :value="null">未分组</option>
+              <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option>
+            </select>
+          </div>
           <div class="edit-actions">
             <button type="button" class="btn-secondary" @click="cancelEdit">取消</button>
             <button type="submit" class="btn-primary">保存</button>
@@ -282,55 +620,171 @@ onMounted(async () => {
       </div>
     </div>
 
+    <!-- 分组管理 -->
+    <div class="groups-bar">
+      <button class="btn-secondary" @click="showAddGroup = !showAddGroup">
+        {{ showAddGroup ? '取消' : '+ 新建分组' }}
+      </button>
+      <div v-if="showAddGroup" class="add-group-form">
+        <input
+          v-model="newGroupName"
+          type="text"
+          placeholder="分组名称"
+          maxlength="100"
+          @keyup.enter="handleAddGroup"
+        />
+        <button type="button" :disabled="addingGroup" class="btn-primary" @click="handleAddGroup">
+          {{ addingGroup ? '添加中...' : '添加' }}
+        </button>
+      </div>
+    </div>
+
     <div v-if="loading" class="loading">加载中...</div>
-    <div v-else-if="todos.length === 0" class="empty">暂无待办事项</div>
+    <div
+      v-else-if="groupedSections.every((s) => s.todos.length === 0)"
+      class="empty"
+    >
+      {{ todos.length === 0 ? '暂无待办事项' : '没有符合条件的待办' }}
+    </div>
+
     <template v-else>
       <p class="drag-hint">
-        {{ canReorder ? '提示：按住列表项上下拖动可调整顺序' : '调整顺序前请先清除筛选条件' }}
+        {{
+          canReorder
+            ? '提示：拖动列表项可调整顺序或移入其他分组；拖动分组标题可排序分组'
+            : '调整顺序前请先清除筛选条件'
+        }}
       </p>
-      <ul class="todo-list">
-        <TodoItem
-          v-for="todo in todos"
-          :key="todo.id"
-          :todo="todo"
-          :draggable="canReorder"
-          :class="[
-            'todo-row',
-            {
-              dragging: dragId === todo.id,
-              'drag-over-before': dragOverId === todo.id && dragOverPos === 'before',
-              'drag-over-after': dragOverId === todo.id && dragOverPos === 'after',
-            },
-          ]"
-          @dragstart="onDragStart(todo, $event)"
-          @dragover="onDragOver(todo, $event)"
-          @drop="onDrop(todo, $event)"
-          @dragend="onDragEnd"
-          @toggle="handleToggle"
-          @edit="startEdit"
-          @delete="handleDelete"
-        />
-      </ul>
+
+      <div class="board">
+        <div
+          v-for="section in groupedSections"
+          :key="section.key"
+          class="group-section"
+          :class="{ 'drag-over-group': dragHoverGroupId === section.groupId && dragTodoId !== null }"
+        >
+        <div
+          class="group-header"
+          :class="{
+            'group-dragging': dragGroupId === section.groupId,
+            'group-drag-over-before':
+              dragOverGroupId === section.groupId && dragOverGroupPos === 'before',
+            'group-drag-over-after':
+              dragOverGroupId === section.groupId && dragOverGroupPos === 'after',
+          }"
+          :draggable="!section.isUngrouped"
+          @dragstart="section.isUngrouped ? null : onGroupDragStart(groups.find((g) => g.id === section.groupId)!, $event)"
+          @dragover="section.isUngrouped ? null : onGroupDragOver(groups.find((g) => g.id === section.groupId)!, $event)"
+          @drop="section.isUngrouped ? null : onGroupDrop(groups.find((g) => g.id === section.groupId)!, $event)"
+          @dragend="onGroupDragEnd"
+        >
+          <button class="collapse-btn" @click="toggleCollapse(section.key)">
+            {{ isCollapsed(section.key) ? '▸' : '▾' }}
+          </button>
+          <template v-if="editingGroupKey === section.key">
+            <input
+              v-model="editingGroupName"
+              class="group-name-input"
+              type="text"
+              maxlength="100"
+              @keyup.enter="handleEditGroupSave"
+              @blur="handleEditGroupSave"
+            />
+            <button class="btn-link" @click="cancelEditGroup">取消</button>
+          </template>
+          <template v-else>
+            <span class="group-title">{{ section.name }}</span>
+            <span class="group-count">{{ section.todos.length }}</span>
+          </template>
+          <div v-if="!section.isUngrouped && editingGroupKey !== section.key" class="group-actions">
+            <button class="btn-icon" title="重命名" @click="startEditGroup(section)">&#9998;</button>
+            <button class="btn-icon btn-danger" title="删除分组" @click="handleDeleteGroup(section)">&#10005;</button>
+          </div>
+        </div>
+
+        <ul
+          v-if="!isCollapsed(section.key)"
+          class="todo-list"
+          @dragover="onGroupAreaDragOver(section.groupId, $event)"
+          @drop="onGroupAreaDrop(section.groupId, $event)"
+        >
+          <TodoItem
+            v-for="todo in section.todos"
+            :key="todo.id"
+            :todo="todo"
+            :draggable="canReorder"
+            :class="[
+              'todo-row',
+              {
+                dragging: dragTodoId === todo.id,
+                'drag-over-before': dragOverTodoId === todo.id && dragOverPos === 'before',
+                'drag-over-after': dragOverTodoId === todo.id && dragOverPos === 'after',
+              },
+            ]"
+            @dragstart="onTodoDragStart(todo, $event)"
+            @dragover="onTodoDragOver(todo, section.groupId, $event)"
+            @drop="onTodoDrop(todo, section.groupId, $event)"
+            @dragend="onTodoDragEnd"
+            @toggle="handleToggle"
+            @edit="startEdit"
+            @delete="handleDelete"
+          />
+          <li v-if="section.todos.length === 0" class="empty-group">
+            拖拽待办到此处，或新建待办时选择该分组
+          </li>
+        </ul>
+        </div>
+      </div>
+    </template>
     </template>
   </div>
 </template>
 
 <style scoped>
 .app-layout {
-  max-width: 720px;
-  margin: 0 auto;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
   padding: 1rem;
+  box-sizing: border-box;
+  background: #f4f5f7;
+  overflow: hidden;
 }
 .app-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  margin-bottom: 1.5rem;
+  margin-bottom: 1rem;
+  flex-shrink: 0;
 }
 .app-header h1 {
-  font-size: 1.5rem;
-  color: #333;
+  font-size: 1.4rem;
+  color: #2c3e50;
   margin: 0;
+  letter-spacing: 0.02em;
+}
+.crumb {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.crumb-link {
+  color: #4a90d9;
+}
+.crumb-link:hover {
+  text-decoration: underline;
+}
+.crumb-sep {
+  color: #bbb;
+}
+.project-error {
+  background: #fff3cd;
+  border: 1px solid #ffe69c;
+  color: #8a6d3b;
+  border-radius: 8px;
+  padding: 0.75rem 1rem;
+  margin-bottom: 0.75rem;
+  font-size: 0.9rem;
 }
 .user-info {
   display: flex;
@@ -351,38 +805,42 @@ onMounted(async () => {
   align-items: center;
   gap: 1rem;
   flex-wrap: wrap;
-  margin-bottom: 1rem;
-  padding: 0.75rem;
-  background: #f8f9fa;
-  border-radius: 6px;
+  margin-bottom: 0.75rem;
+  padding: 0.6rem 0.75rem;
+  background: #fff;
+  border-radius: 8px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  flex-shrink: 0;
 }
 .filters {
   display: flex;
   gap: 1rem;
 }
 .filters label {
-  font-size: 0.9rem;
+  font-size: 0.85rem;
   color: #555;
 }
 .filters select {
   padding: 0.3rem 0.5rem;
   border: 1px solid #ddd;
   border-radius: 4px;
+  background: #fff;
 }
 .stats {
   flex: 1;
   text-align: center;
-  font-size: 0.85rem;
+  font-size: 0.8rem;
   color: #888;
 }
 .btn-primary {
   background: #4a90d9;
   color: #fff;
   border: none;
-  border-radius: 4px;
-  padding: 0.5rem 1rem;
+  border-radius: 6px;
+  padding: 0.45rem 0.9rem;
   cursor: pointer;
-  font-size: 0.9rem;
+  font-size: 0.85rem;
+  transition: background 0.15s;
 }
 .btn-primary:hover:not(:disabled) {
   background: #357abd;
@@ -392,42 +850,47 @@ onMounted(async () => {
   cursor: not-allowed;
 }
 .btn-secondary {
-  background: #e0e0e0;
-  color: #333;
-  border: none;
-  border-radius: 4px;
-  padding: 0.5rem 1rem;
+  background: #fff;
+  color: #4a90d9;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  padding: 0.45rem 0.9rem;
   cursor: pointer;
-  font-size: 0.9rem;
+  font-size: 0.85rem;
+  transition: background 0.15s;
+}
+.btn-secondary:hover {
+  background: #f0f6ff;
 }
 .add-form {
   background: #fff;
-  border: 1px solid #e0e0e0;
-  border-radius: 6px;
-  padding: 1rem;
-  margin-bottom: 1rem;
+  border-radius: 8px;
+  padding: 0.75rem;
+  margin-bottom: 0.75rem;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+  flex-shrink: 0;
 }
 .add-form form {
   display: flex;
-  gap: 0.75rem;
+  gap: 0.6rem;
   align-items: center;
   flex-wrap: wrap;
 }
 .add-form input {
-  padding: 0.5rem 0.75rem;
+  padding: 0.45rem 0.7rem;
   border: 1px solid #ddd;
-  border-radius: 4px;
-  font-size: 0.9rem;
+  border-radius: 6px;
+  font-size: 0.85rem;
   flex: 1;
-  min-width: 150px;
+  min-width: 140px;
 }
 .add-form select {
-  padding: 0.5rem;
+  padding: 0.45rem;
   border: 1px solid #ddd;
-  border-radius: 4px;
+  border-radius: 6px;
 }
 .add-form label {
-  font-size: 0.9rem;
+  font-size: 0.85rem;
   color: #555;
 }
 .loading,
@@ -435,19 +898,12 @@ onMounted(async () => {
   text-align: center;
   color: #999;
   padding: 3rem 0;
-}
-.todo-list {
-  list-style: none;
-  padding: 0;
-  margin: 0;
+  flex: 1;
 }
 .edit-modal-overlay {
   position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(0, 0, 0, 0.4);
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
   display: flex;
   justify-content: center;
   align-items: center;
@@ -455,11 +911,11 @@ onMounted(async () => {
 }
 .edit-modal {
   background: #fff;
-  border-radius: 8px;
+  border-radius: 10px;
   padding: 1.5rem;
   width: 100%;
   max-width: 420px;
-  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.15);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.2);
 }
 .edit-modal h3 {
   margin: 0 0 1rem 0;
@@ -473,14 +929,14 @@ onMounted(async () => {
   margin-bottom: 0.3rem;
   font-weight: 500;
   color: #555;
-  font-size: 0.9rem;
+  font-size: 0.85rem;
 }
 .edit-modal input,
 .edit-modal select {
   width: 100%;
-  padding: 0.5rem 0.75rem;
+  padding: 0.5rem 0.7rem;
   border: 1px solid #ddd;
-  border-radius: 4px;
+  border-radius: 6px;
   font-size: 0.9rem;
   box-sizing: border-box;
 }
@@ -492,10 +948,141 @@ onMounted(async () => {
 }
 .drag-hint {
   text-align: center;
-  font-size: 0.8rem;
-  color: #999;
+  font-size: 0.75rem;
+  color: #aaa;
   margin: 0 0 0.5rem 0;
+  flex-shrink: 0;
 }
+
+/* ===== 看板布局 ===== */
+.board {
+  display: flex;
+  gap: 0.875rem;
+  overflow-x: auto;
+  overflow-y: hidden;
+  align-items: flex-start;
+  flex: 1;
+  min-height: 0;
+  padding: 0.25rem 0.25rem 1rem;
+}
+.group-section {
+  flex: 0 0 300px;
+  display: flex;
+  flex-direction: column;
+  background: #ebecf0;
+  border-radius: 10px;
+  max-height: 100%;
+  min-height: 0;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  transition: background 0.15s, box-shadow 0.15s;
+}
+.group-section.drag-over-group {
+  background: #dbeafe;
+  box-shadow: 0 0 0 2px #4a90d9, 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+.group-header {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.6rem 0.6rem 0.4rem;
+  cursor: grab;
+  user-select: none;
+  flex-shrink: 0;
+  border-radius: 10px 10px 0 0;
+}
+.group-header.group-dragging {
+  opacity: 0.4;
+  cursor: grabbing;
+}
+.group-header.group-drag-over-before {
+  box-shadow: inset 3px 0 0 #4a90d9;
+}
+.group-header.group-drag-over-after {
+  box-shadow: inset -3px 0 0 #4a90d9;
+}
+.collapse-btn {
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: #888;
+  font-size: 0.75rem;
+  padding: 0 0.2rem;
+  line-height: 1;
+}
+.group-title {
+  font-weight: 600;
+  color: #2c3e50;
+  font-size: 0.9rem;
+}
+.group-count {
+  font-size: 0.7rem;
+  color: #6b7785;
+  background: #dfe3e8;
+  border-radius: 10px;
+  padding: 0.05rem 0.45rem;
+  font-weight: 600;
+}
+.group-name-input {
+  padding: 0.2rem 0.4rem;
+  border: 1px solid #4a90d9;
+  border-radius: 4px;
+  font-size: 0.85rem;
+  flex: 1;
+  min-width: 0;
+}
+.group-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 0.25rem;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.group-header:hover .group-actions {
+  opacity: 1;
+}
+.btn-icon {
+  background: none;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  padding: 0.15rem 0.35rem;
+  font-size: 0.75rem;
+  color: #888;
+}
+.btn-icon:hover {
+  background: rgba(0, 0, 0, 0.08);
+  color: #4a90d9;
+}
+.btn-danger:hover {
+  background: rgba(231, 76, 60, 0.12);
+  color: #e74c3c;
+}
+
+/* 看板列内容区：卡片纵向堆叠，可滚动 */
+.todo-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 0.5rem 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 70px;
+  scrollbar-width: thin;
+}
+.empty-group {
+  text-align: center;
+  color: #a0a8b0;
+  font-size: 0.75rem;
+  padding: 1.25rem 0;
+  font-style: italic;
+  border: 1px dashed #c9ced4;
+  border-radius: 6px;
+  margin: 0.25rem;
+}
+
+/* 卡片：穿透 TodoItem 组件根元素 */
 .todo-row {
   cursor: grab;
 }
@@ -503,10 +1090,60 @@ onMounted(async () => {
   opacity: 0.4;
   cursor: grabbing;
 }
+:deep(.todo-item) {
+  background: #fff;
+  border-radius: 7px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  border: none;
+  padding: 0.55rem 0.7rem;
+  transition: box-shadow 0.15s, transform 0.08s;
+}
+:deep(.todo-item:hover) {
+  box-shadow: 0 3px 8px rgba(0, 0, 0, 0.18);
+}
 .todo-row.drag-over-before {
-  border-top: 2px solid #4a90d9;
+  box-shadow: 0 -3px 0 #4a90d9, 0 1px 2px rgba(0, 0, 0, 0.12);
 }
 .todo-row.drag-over-after {
-  border-bottom: 2px solid #4a90d9;
+  box-shadow: 0 3px 0 #4a90d9, 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+/* 分组管理条 */
+.groups-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-bottom: 0.75rem;
+  flex-shrink: 0;
+}
+.add-group-form {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+.add-group-form input {
+  padding: 0.4rem 0.6rem;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  font-size: 0.85rem;
+}
+
+/* 看板横向滚动条美化 */
+.board::-webkit-scrollbar {
+  height: 10px;
+}
+.board::-webkit-scrollbar-thumb {
+  background: #c1c7cf;
+  border-radius: 5px;
+}
+.board::-webkit-scrollbar-thumb:hover {
+  background: #a8b0ba;
+}
+.todo-list::-webkit-scrollbar {
+  width: 6px;
+}
+.todo-list::-webkit-scrollbar-thumb {
+  background: #c1c7cf;
+  border-radius: 3px;
 }
 </style>

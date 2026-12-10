@@ -1,0 +1,45 @@
+# ---- Python ----
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+
+# 虚拟环境
+.venv/
+venv/
+env/
+
+# 数据库 / 运行时数据
+*.db
+*.sqlite
+*.sqlite3
+
+# 环境变量
+.env
+.env.*
+
+# IDE / 编辑器
+.trae/
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# 前端依赖与构建产物
+frontend/node_modules/
+frontend/dist/
+
+# 后端上传文件（目录由 backend/uploads/.gitignore 保留）
+backend/uploads/*
+!backend/uploads/.gitignore
+
+# 测试 / 覆盖率缓存
+.pytest_cache/
+.coverage
+htmlcov/

@@ -1,6 +1,8 @@
 """
 数据模型 - SQLAlchemy ORM 模型
 教程要点: 使用 Mapped 类型注解定义模型，建立表关系
+
+层级: User → Workspace → Project → (Group →) Todo
 """
 
 from datetime import datetime
@@ -20,7 +22,64 @@ class User(Base):
     hashed_password: Mapped[str] = mapped_column(String(200))
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
+    workspaces: Mapped[list["Workspace"]] = relationship(
+        back_populates="owner", cascade="all, delete-orphan"
+    )
+    groups: Mapped[list["Group"]] = relationship(back_populates="owner", cascade="all, delete-orphan")
     todos: Mapped[list["Todo"]] = relationship(back_populates="owner", cascade="all, delete-orphan")
+
+
+class Workspace(Base):
+    __tablename__ = "workspaces"
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    sort_order: Mapped[int] = mapped_column(default=0, index=True)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+
+    owner: Mapped["User"] = relationship(back_populates="workspaces")
+    projects: Mapped[list["Project"]] = relationship(
+        back_populates="workspace", cascade="all, delete-orphan"
+    )
+
+
+class Project(Base):
+    __tablename__ = "projects"
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    description: Mapped[str | None] = mapped_column(String(500), default=None, nullable=True)
+    cover: Mapped[str | None] = mapped_column(String(500), default=None, nullable=True)
+    sort_order: Mapped[int] = mapped_column(default=0, index=True)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"))
+
+    workspace: Mapped["Workspace"] = relationship(back_populates="projects")
+    groups: Mapped[list["Group"]] = relationship(
+        back_populates="project", cascade="all, delete-orphan"
+    )
+    todos: Mapped[list["Todo"]] = relationship(
+        back_populates="project", cascade="all, delete-orphan"
+    )
+
+
+class Group(Base):
+    __tablename__ = "groups"
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    name: Mapped[str] = mapped_column(String(100))
+    sort_order: Mapped[int] = mapped_column(default=0, index=True)
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    # 所属项目；DB 层可空（迁移回填兼容老数据），应用层必填
+    project_id: Mapped[int | None] = mapped_column(
+        ForeignKey("projects.id"), default=None, nullable=True, index=True
+    )
+
+    owner: Mapped["User"] = relationship(back_populates="groups")
+    project: Mapped["Project | None"] = relationship(back_populates="groups")
+    todos: Mapped[list["Todo"]] = relationship(back_populates="group")
 
 
 class Todo(Base):
@@ -34,5 +93,13 @@ class Todo(Base):
     sort_order: Mapped[int] = mapped_column(default=0, index=True)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    # 所属分组，NULL 表示「未分组」
+    group_id: Mapped[int | None] = mapped_column(ForeignKey("groups.id"), default=None, nullable=True, index=True)
+    # 所属项目；DB 层可空（迁移回填兼容老数据），应用层必填
+    project_id: Mapped[int | None] = mapped_column(
+        ForeignKey("projects.id"), default=None, nullable=True, index=True
+    )
 
     owner: Mapped["User"] = relationship(back_populates="todos")
+    project: Mapped["Project | None"] = relationship(back_populates="todos")
+    group: Mapped["Group | None"] = relationship(back_populates="todos")
