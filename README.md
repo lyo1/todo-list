@@ -1,0 +1,99 @@
+# Todo Demo
+
+一个全栈待办事项应用，采用 **工作区 → 项目 → 分组 → 待办** 四级结构，分组以看板（Kanban）样式横向排列，支持分组与待办的拖拽排序，以及项目封面上传。
+
+## 功能特性
+
+- **工作区 / 项目层级**：用户可创建多个工作区，每个工作区下管理多个项目
+- **看板分组**：项目内以横向看板展示分组，待办在分组内纵向堆叠成卡片
+- **拖拽排序**：分组间、分组内待办均可拖拽排序；跨分组移动待办自动落到目标分组末尾
+- **项目封面与描述**：创建/编辑项目时可上传封面图片，填写描述
+- **JWT 认证**：注册 / 登录，接口基于 Bearer Token 鉴权
+
+## 技术栈
+
+| 层 | 技术 |
+| --- | --- |
+| 后端 | FastAPI · SQLAlchemy 2.0 · Alembic · SQLite · JWT（`uv` 管理依赖） |
+| 前端 | Vue 3 · TypeScript · Vite · Vue Router · Axios |
+
+## 目录结构
+
+```
+Todo-Demo/
+├── backend/                 # FastAPI 后端
+│   ├── app/
+│   │   ├── main.py          # 入口：路由注册、CORS、静态文件、中间件
+│   │   ├── config.py        # 配置（pydantic-settings，支持环境变量覆盖）
+│   │   ├── database.py      # SQLAlchemy 引擎与会话
+│   │   ├── models.py        # ORM 模型
+│   │   ├── schemas.py       # Pydantic 请求/响应模型
+│   │   ├── auth.py          # JWT 签发与校验、密码哈希
+│   │   ├── deps.py          # 依赖注入（获取当前用户 / 项目归属校验）
+│   │   └── routers/         # users / workspaces / projects / groups / todos / uploads
+│   ├── alembic/versions/    # 数据库迁移
+│   ├── uploads/             # 上传的封面图片（运行时生成，不入库）
+│   ├── tests/               # pytest 测试
+│   ├── pyproject.toml
+│   ├── alembic.ini
+│   └── readme.md            # 后端说明与部署指令 ←
+├── frontend/                # Vue 3 + Vite 前端
+│   ├── src/
+│   │   ├── api/             # axios 封装与各模块接口
+│   │   ├── views/           # WorkspacesView / TodosView / Login / Register
+│   │   ├── stores/auth.ts   # 登录态
+│   │   └── router/
+│   ├── package.json
+│   ├── vite.config.ts
+│   └── README.md            # 前端说明与部署指令 ←
+└── README.md                # 本文件
+```
+
+## 本地快速开始
+
+前端开发服务器（默认端口 `5173`）会通过 `API_BASE` 直连后端 `http://localhost:8000`，因此前后端需要同时启动。
+
+### 1. 启动后端
+
+```zsh
+cd backend
+uv sync                  # 安装依赖（首次）
+uv run alembic upgrade head   # 建表 / 迁移
+uv run uvicorn app.main:app --reload
+```
+
+后端接口文档：http://localhost:8000/docs
+
+### 2. 启动前端
+
+```zsh
+cd frontend
+npm install              # 安装依赖（首次）
+npm run dev
+```
+
+访问 http://localhost:5173
+
+## 部署
+
+前后端分开部署，详见各自目录的部署说明：
+
+- 后端部署：[`backend/readme.md`](./backend/readme.md#部署)
+- 前端部署：[`frontend/README.md`](./frontend/README.md#部署)
+
+## 环境变量一览
+
+### 后端（`backend/app/config.py`，pydantic-settings，环境变量名不区分大小写）
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `DATABASE_URL` | `sqlite:///./todo.db` | 数据库连接串 |
+| `SECRET_KEY` | `your-secret-key-change-in-production` | JWT 签名密钥，**生产环境务必修改** |
+| `ALGORITHM` | `HS256` | JWT 签名算法 |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | `30` | Token 有效期（分钟） |
+
+### 前端（构建时注入，`VITE_` 前缀）
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `VITE_API_BASE_URL` | `http://localhost:8000` | 后端 API 基地址；设为空字符串表示前后端同源，走相对路径 |

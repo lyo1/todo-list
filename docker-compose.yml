@@ -1,0 +1,43 @@
+# Todo Demo 容器化部署：后端 FastAPI(:8000) + 前端 Nginx(:5173)
+# 用法：
+#   SECRET_KEY=$(openssl rand -hex 32) docker compose up -d --build
+# 前端固定映射到 5173，与后端 app/main.py 中写死的 CORS 白名单
+# http://localhost:5173 保持一致；换端口需同步修改后端 allow_origins。
+
+services:
+  backend:
+    build: ./backend
+    image: todo-demo-backend:latest
+    container_name: todo-backend
+    environment:
+      # 生产环境务必替换（可用 $(openssl rand -hex 32) 生成）
+      SECRET_KEY: ${SECRET_KEY:-please-change-this-secret-key}
+      DATABASE_URL: sqlite:////app/data/todo.db
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-30}
+      # SQLite 为单文件写入，默认 1 个 worker；改用 PostgreSQL 后可调大
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-1}
+    volumes:
+      - todo-data:/app/data       # SQLite 数据库持久化
+      - todo-uploads:/app/uploads # 项目封面图片持久化
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        # 构建期写入产物；浏览器访问的后端地址，需为宿主机可访问地址
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:8000}
+    image: todo-demo-frontend:latest
+    container_name: todo-frontend
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "5173:80"
+    restart: unless-stopped
+
+volumes:
+  todo-data:
+  todo-uploads:
