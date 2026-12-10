@@ -16,7 +16,7 @@ import {
   uploadCover,
   type Project,
 } from '../api/projects'
-import { API_BASE } from '../api/client'
+import { withBase } from '../api/client'
 import { authState, clearAuth, fetchUser } from '../stores/auth'
 
 const router = useRouter()
@@ -51,7 +51,7 @@ const createForm = reactive({
 const coverInput = ref<HTMLInputElement | null>(null)
 
 function coverUrl(p: Project): string {
-  return p.cover ? API_BASE + p.cover : '/default-cover.svg'
+  return p.cover ? withBase(p.cover) : '/default-cover.svg'
 }
 
 function isExpanded(wsId: number) {
