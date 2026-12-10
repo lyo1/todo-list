@@ -640,12 +640,6 @@ watch(projectId, async () => {
     </div>
 
     <div v-if="loading" class="loading">加载中...</div>
-    <div
-      v-else-if="groups.length === 0 && filteredTodos.length === 0"
-      class="empty"
-    >
-      {{ todos.length === 0 ? '暂无待办事项' : '没有符合条件的待办' }}
-    </div>
 
     <template v-else>
       <p class="drag-hint">
@@ -893,8 +887,7 @@ watch(projectId, async () => {
   font-size: 0.85rem;
   color: #555;
 }
-.loading,
-.empty {
+.loading {
   text-align: center;
   color: #999;
   padding: 3rem 0;
