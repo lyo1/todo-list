@@ -15,7 +15,18 @@ logger = logging.getLogger(__name__)
 
 
 def smtp_configured() -> bool:
-    return bool(settings.smtp_host and settings.smtp_from)
+    """是否已完成发信配置
+
+    填了账号却没填授权码属于“半配置”：此时发信必定失败，
+    若当作已配置，用户既收不到邮件、页面上也拿不到重置链接。
+    因此这种情况按未配置处理（退回开发模式），并在日志里提示。
+    """
+    if not (settings.smtp_host and settings.smtp_from):
+        return False
+    if settings.smtp_user and not settings.smtp_password:
+        logger.warning("SMTP_USER 已填写但 SMTP_PASSWORD（授权码）为空，暂按开发模式处理")
+        return False
+    return True
 
 
 def send_password_reset_email(to_email: str, reset_url: str) -> bool:

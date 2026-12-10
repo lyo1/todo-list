@@ -133,6 +133,21 @@ def test_dev_mode_without_smtp_returns_false(monkeypatch, caplog):
     assert "token=dev" in caplog.text
 
 
+def test_half_configured_falls_back_to_dev_mode(monkeypatch, caplog):
+    # 填了账号却没填授权码：应按未配置处理，避免既不发信也不返回链接
+    monkeypatch.setattr(settings, "smtp_host", "smtp.qq.com")
+    monkeypatch.setattr(settings, "smtp_from", "me@qq.com")
+    monkeypatch.setattr(settings, "smtp_user", "me@qq.com")
+    monkeypatch.setattr(settings, "smtp_password", "")
+
+    with caplog.at_level("WARNING"):
+        result = send_password_reset_email("to@example.com", "http://localhost:5173/reset-password?token=half")
+
+    assert result is False
+    assert "token=half" in caplog.text
+    assert "SMTP_PASSWORD" in caplog.text
+
+
 def test_connection_error_returns_false(monkeypatch):
     # 未监听的端口：应吞掉异常返回 False，而不是把 500 抛给前端
     _use_local_smtp(monkeypatch, 1, smtp_user="")
