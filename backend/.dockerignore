@@ -1,0 +1,26 @@
+# 本地虚拟环境（macOS 构建，不可带入镜像，镜像内由 uv 重新创建）
+.venv/
+
+# 本地运行时数据
+todo.db
+*.db
+*.sqlite
+*.sqlite3
+uploads/*
+!uploads/.gitignore
+
+# 缓存与构建产物
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# 测试代码不进入生产镜像
+tests/
+
+# 其他
+.env
+.env.*
+.DS_Store
