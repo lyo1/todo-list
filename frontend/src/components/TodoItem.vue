@@ -1,7 +1,8 @@
 <script setup lang="ts">
+import { computed } from 'vue'
 import type { Todo } from '../api/todos'
 
-defineProps<{
+const props = defineProps<{
   todo: Todo
 }>()
 
@@ -13,10 +14,21 @@ const emit = defineEmits<{
 
 const priorityLabels = ['', 'P1', 'P2', 'P3', 'P4', 'P5']
 const priorityColors = ['', '#e74c3c', '#e67e22', '#f1c40f', '#3498db', '#95a5a6']
+
+// 自定义颜色：作为卡片左侧色条 + 极浅底色
+const cardStyle = computed(() => {
+  const color = props.todo.color
+  if (!color) return {}
+  return { backgroundColor: `${color}1f`, borderLeftColor: color }
+})
 </script>
 
 <template>
-  <li class="todo-item" :class="{ completed: todo.completed }">
+  <li
+    class="todo-item"
+    :class="{ completed: todo.completed, colored: !!todo.color }"
+    :style="cardStyle"
+  >
     <input
       type="checkbox"
       :checked="todo.completed"
@@ -49,7 +61,8 @@ const priorityColors = ['', '#e74c3c', '#e67e22', '#f1c40f', '#3498db', '#95a5a6
   gap: 0.75rem;
   padding: 0.75rem;
   border-bottom: 1px solid #eee;
-  transition: background 0.15s;
+  border-left: 3px solid transparent;
+  transition: background 0.15s, border-color 0.15s;
 }
 .todo-item:hover {
   background: #f9f9f9;

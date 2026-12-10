@@ -6,6 +6,8 @@ export interface Todo {
   description: string | null
   completed: boolean
   priority: number
+  /** 卡片自定义颜色（#RRGGBB），null 表示默认样式 */
+  color: string | null
   sort_order: number
   created_at: string
   owner_id: number
@@ -17,6 +19,7 @@ export interface TodoCreate {
   title: string
   description?: string | null
   priority?: number
+  color?: string | null
   group_id?: number | null
   project_id: number
 }
@@ -26,6 +29,7 @@ export interface TodoUpdate {
   description?: string | null
   completed?: boolean
   priority?: number
+  color?: string | null
   group_id?: number | null
 }
 

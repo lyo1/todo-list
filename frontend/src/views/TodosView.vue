@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, computed, watch } from 'vue'
+import { ref, onMounted, onBeforeUnmount, computed, watch, nextTick } from 'vue'
 import {
   listTodos,
   createTodo,
@@ -22,6 +22,7 @@ import { getProject } from '../api/projects'
 import { authState, clearAuth, fetchUser } from '../stores/auth'
 import { useRouter, useRoute } from 'vue-router'
 import TodoItem from '../components/TodoItem.vue'
+import TodoColorPicker from '../components/TodoColorPicker.vue'
 
 const router = useRouter()
 const route = useRoute()
@@ -43,13 +44,18 @@ const loading = ref(false)
 const filterCompleted = ref<string>('all')
 const filterPriority = ref<string>('all')
 
-// ---- 新建待办 ----
+// ---- 新建待办（弹窗） ----
+const showAddModal = ref(false)
 const newTitle = ref('')
 const newDescription = ref('')
 const newPriority = ref(1)
 const newGroupId = ref<number | null>(null)
-const showAddForm = ref(false)
+const newColor = ref<string | null>(null)
 const adding = ref(false)
+const addTitleInput = ref<HTMLInputElement | null>(null)
+
+const priorityLabels = ['', 'P1', 'P2', 'P3', 'P4', 'P5']
+const priorityColors = ['', '#e74c3c', '#e67e22', '#f1c40f', '#3498db', '#95a5a6']
 
 // ---- 编辑待办 ----
 const editingTodo = ref<Todo | null>(null)
@@ -57,6 +63,7 @@ const editTitle = ref('')
 const editDescription = ref('')
 const editPriority = ref(1)
 const editGroupId = ref<number | null>(null)
+const editColor = ref<string | null>(null)
 
 // ---- 分组管理 ----
 const showAddGroup = ref(false)
@@ -168,6 +175,26 @@ async function load(showLoading = true) {
 }
 
 // ---- 待办 CRUD ----
+function groupLabel(id: number | null) {
+  if (id === null) return '未分组'
+  return groups.value.find((g) => g.id === id)?.name ?? '未分组'
+}
+
+async function openAddModal(groupId: number | null) {
+  newTitle.value = ''
+  newDescription.value = ''
+  newPriority.value = 1
+  newColor.value = null
+  newGroupId.value = groupId
+  showAddModal.value = true
+  await nextTick()
+  addTitleInput.value?.focus()
+}
+
+function closeAddModal() {
+  showAddModal.value = false
+}
+
 async function handleAdd() {
   if (!newTitle.value.trim()) return
   adding.value = true
@@ -181,11 +208,11 @@ async function handleAdd() {
     if (newDescription.value.trim()) {
       payload.description = newDescription.value.trim()
     }
+    if (newColor.value) {
+      payload.color = newColor.value
+    }
     await createTodo(payload)
-    newTitle.value = ''
-    newDescription.value = ''
-    newPriority.value = 1
-    showAddForm.value = false
+    closeAddModal()
     await load(false)
   } finally {
     adding.value = false
@@ -209,6 +236,7 @@ function startEdit(todo: Todo) {
   editDescription.value = todo.description || ''
   editPriority.value = todo.priority
   editGroupId.value = todo.group_id
+  editColor.value = todo.color
 }
 
 async function handleEditSave() {
@@ -218,6 +246,7 @@ async function handleEditSave() {
     description: editDescription.value.trim() || null,
     priority: editPriority.value,
     group_id: editGroupId.value,
+    color: editColor.value,
   })
   editingTodo.value = null
   await load(false)
@@ -489,15 +518,27 @@ async function persistGroupOrder(list: Group[]) {
   }
 }
 
+// ESC 关闭弹窗
+function handleKeydown(e: KeyboardEvent) {
+  if (e.key !== 'Escape') return
+  if (showAddModal.value) closeAddModal()
+  if (editingTodo.value) cancelEdit()
+}
+
 function handleLogout() {
   clearAuth()
   router.push('/login')
 }
 
 onMounted(async () => {
+  window.addEventListener('keydown', handleKeydown)
   await fetchUser()
   await loadProject()
   await load()
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', handleKeydown)
 })
 
 watch(projectId, async () => {
@@ -548,48 +589,87 @@ watch(projectId, async () => {
       <div class="stats">
         共 {{ stats.total }} 项 / 已完成 {{ stats.done }} / 待办 {{ stats.pending }}
       </div>
-      <button class="btn-primary" @click="showAddForm = !showAddForm">
-        {{ showAddForm ? '取消' : '+ 新建' }}
-      </button>
     </div>
 
-    <div v-if="showAddForm" class="add-form">
-      <form @submit.prevent="handleAdd">
-        <input
-          v-model="newTitle"
-          type="text"
-          placeholder="待办标题"
-          required
-          maxlength="200"
-        />
-        <input
-          v-model="newDescription"
-          type="text"
-          placeholder="描述（可选）"
-          maxlength="500"
-        />
-        <label>
-          优先级：
-          <select v-model.number="newPriority">
-            <option v-for="p in 5" :key="p" :value="p">{{ p }}</option>
-          </select>
-        </label>
-        <label>
-          分组：
-          <select v-model="newGroupId">
-            <option :value="null">未分组</option>
-            <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option>
-          </select>
-        </label>
-        <button type="submit" :disabled="adding" class="btn-primary">
-          {{ adding ? '添加中...' : '添加' }}
-        </button>
-      </form>
+    <!-- 新建待办弹窗 -->
+    <div v-if="showAddModal" class="modal-overlay" @click.self="closeAddModal">
+      <div class="modal-card">
+        <div class="modal-head">
+          <div class="modal-title">
+            <h3>新建待办</h3>
+            <span class="modal-sub">{{ groupLabel(newGroupId) }}</span>
+          </div>
+          <button type="button" class="modal-close" title="关闭" @click="closeAddModal">&#10005;</button>
+        </div>
+        <form @submit.prevent="handleAdd">
+          <div class="form-group">
+            <label for="add-title">标题</label>
+            <input
+              id="add-title"
+              ref="addTitleInput"
+              v-model="newTitle"
+              type="text"
+              placeholder="要做什么？"
+              required
+              maxlength="200"
+            />
+          </div>
+          <div class="form-group">
+            <label for="add-desc">描述</label>
+            <input
+              id="add-desc"
+              v-model="newDescription"
+              type="text"
+              placeholder="补充说明（可选）"
+              maxlength="500"
+            />
+          </div>
+          <div class="form-group">
+            <label>优先级</label>
+            <div class="priority-pills">
+              <button
+                v-for="p in 5"
+                :key="p"
+                type="button"
+                class="pill"
+                :class="{ active: newPriority === p }"
+                :style="newPriority === p ? { background: priorityColors[p], borderColor: priorityColors[p] } : undefined"
+                @click="newPriority = p"
+              >
+                {{ priorityLabels[p] }}
+              </button>
+            </div>
+          </div>
+          <div class="form-group">
+            <label for="add-group">分组</label>
+            <select id="add-group" v-model="newGroupId">
+              <option :value="null">未分组</option>
+              <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>卡片颜色</label>
+            <TodoColorPicker v-model="newColor" />
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn-secondary" @click="closeAddModal">取消</button>
+            <button type="submit" class="btn-primary" :disabled="adding">
+              {{ adding ? '添加中...' : '添加' }}
+            </button>
+          </div>
+        </form>
+      </div>
     </div>
 
-    <div v-if="editingTodo" class="edit-modal-overlay" @click.self="cancelEdit">
-      <div class="edit-modal">
-        <h3>编辑待办</h3>
+    <div v-if="editingTodo" class="modal-overlay" @click.self="cancelEdit">
+      <div class="modal-card">
+        <div class="modal-head">
+          <div class="modal-title">
+            <h3>编辑待办</h3>
+            <span class="modal-sub">{{ groupLabel(editGroupId) }}</span>
+          </div>
+          <button type="button" class="modal-close" title="关闭" @click="cancelEdit">&#10005;</button>
+        </div>
         <form @submit.prevent="handleEditSave">
           <div class="form-group">
             <label for="edit-title">标题</label>
@@ -600,10 +680,20 @@ watch(projectId, async () => {
             <input id="edit-desc" v-model="editDescription" type="text" maxlength="500" />
           </div>
           <div class="form-group">
-            <label for="edit-priority">优先级</label>
-            <select id="edit-priority" v-model.number="editPriority">
-              <option v-for="p in 5" :key="p" :value="p">{{ p }}</option>
-            </select>
+            <label>优先级</label>
+            <div class="priority-pills">
+              <button
+                v-for="p in 5"
+                :key="p"
+                type="button"
+                class="pill"
+                :class="{ active: editPriority === p }"
+                :style="editPriority === p ? { background: priorityColors[p], borderColor: priorityColors[p] } : undefined"
+                @click="editPriority = p"
+              >
+                {{ priorityLabels[p] }}
+              </button>
+            </div>
           </div>
           <div class="form-group">
             <label for="edit-group">分组</label>
@@ -612,7 +702,11 @@ watch(projectId, async () => {
               <option v-for="g in groups" :key="g.id" :value="g.id">{{ g.name }}</option>
             </select>
           </div>
-          <div class="edit-actions">
+          <div class="form-group">
+            <label>卡片颜色</label>
+            <TodoColorPicker v-model="editColor" />
+          </div>
+          <div class="modal-actions">
             <button type="button" class="btn-secondary" @click="cancelEdit">取消</button>
             <button type="submit" class="btn-primary">保存</button>
           </div>
@@ -724,7 +818,19 @@ watch(projectId, async () => {
             @delete="handleDelete"
           />
           <li v-if="section.todos.length === 0" class="empty-group">
-            拖拽待办到此处，或新建待办时选择该分组
+            拖拽待办到此处，或点击下方添加
+          </li>
+          <li
+            class="add-card"
+            role="button"
+            tabindex="0"
+            :aria-label="`在「${section.name}」中添加待办`"
+            @click="openAddModal(section.groupId)"
+            @keydown.enter.prevent="openAddModal(section.groupId)"
+            @keydown.space.prevent="openAddModal(section.groupId)"
+          >
+            <span class="add-plus">+</span>
+            添加待办
           </li>
         </ul>
         </div>
@@ -856,88 +962,140 @@ watch(projectId, async () => {
 .btn-secondary:hover {
   background: #f0f6ff;
 }
-.add-form {
-  background: #fff;
-  border-radius: 8px;
-  padding: 0.75rem;
-  margin-bottom: 0.75rem;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
-  flex-shrink: 0;
-}
-.add-form form {
-  display: flex;
-  gap: 0.6rem;
-  align-items: center;
-  flex-wrap: wrap;
-}
-.add-form input {
-  padding: 0.45rem 0.7rem;
-  border: 1px solid #ddd;
-  border-radius: 6px;
-  font-size: 0.85rem;
-  flex: 1;
-  min-width: 140px;
-}
-.add-form select {
-  padding: 0.45rem;
-  border: 1px solid #ddd;
-  border-radius: 6px;
-}
-.add-form label {
-  font-size: 0.85rem;
-  color: #555;
-}
 .loading {
   text-align: center;
   color: #999;
   padding: 3rem 0;
   flex: 1;
 }
-.edit-modal-overlay {
+/* ===== 弹窗 ===== */
+.modal-overlay {
   position: fixed;
   inset: 0;
-  background: rgba(0, 0, 0, 0.45);
+  background: rgba(15, 23, 42, 0.45);
   display: flex;
   justify-content: center;
   align-items: center;
+  padding: 1rem;
   z-index: 100;
+  animation: overlay-in 0.15s ease-out;
 }
-.edit-modal {
+.modal-card {
   background: #fff;
-  border-radius: 10px;
-  padding: 1.5rem;
+  border-radius: 14px;
+  padding: 1.1rem 1.35rem 1.25rem;
   width: 100%;
-  max-width: 420px;
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.2);
+  max-width: 430px;
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.28);
+  animation: card-in 0.18s cubic-bezier(0.2, 0.9, 0.3, 1.2);
 }
-.edit-modal h3 {
-  margin: 0 0 1rem 0;
-  color: #333;
+@keyframes overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
-.edit-modal .form-group {
-  margin-bottom: 0.75rem;
+@keyframes card-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
-.edit-modal label {
+.modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  margin-bottom: 1rem;
+}
+.modal-title h3 {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 600;
+  color: #1f2d3d;
+}
+.modal-sub {
   display: block;
-  margin-bottom: 0.3rem;
-  font-weight: 500;
-  color: #555;
-  font-size: 0.85rem;
+  margin-top: 0.15rem;
+  font-size: 0.75rem;
+  color: #97a3b0;
 }
-.edit-modal input,
-.edit-modal select {
+.modal-close {
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: #a3adb8;
+  font-size: 0.8rem;
+  line-height: 1;
+  padding: 0.35rem;
+  border-radius: 6px;
+  transition: background 0.12s, color 0.12s;
+}
+.modal-close:hover {
+  background: #f2f4f7;
+  color: #55606b;
+}
+.form-group {
+  margin-bottom: 0.85rem;
+}
+.form-group > label {
+  display: block;
+  margin-bottom: 0.35rem;
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: #66707b;
+}
+.form-group input[type='text'],
+.form-group select {
   width: 100%;
   padding: 0.5rem 0.7rem;
-  border: 1px solid #ddd;
-  border-radius: 6px;
+  border: 1px solid #dde3ea;
+  border-radius: 8px;
   font-size: 0.9rem;
   box-sizing: border-box;
+  background: #fff;
+  color: #2c3e50;
+  transition: border-color 0.15s, box-shadow 0.15s;
 }
-.edit-actions {
+.form-group input[type='text']:focus,
+.form-group select:focus {
+  outline: none;
+  border-color: #4a90d9;
+  box-shadow: 0 0 0 3px rgba(74, 144, 217, 0.15);
+}
+.priority-pills {
   display: flex;
-  gap: 0.75rem;
+  gap: 0.4rem;
+}
+.pill {
+  flex: 1;
+  padding: 0.35rem 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #6b7785;
+  background: #f4f6f9;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s, transform 0.08s;
+}
+.pill:hover {
+  background: #eaeef4;
+}
+.pill.active {
+  color: #fff;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
+}
+.modal-actions {
+  display: flex;
+  gap: 0.6rem;
   justify-content: flex-end;
-  margin-top: 1rem;
+  margin-top: 1.1rem;
 }
 .drag-hint {
   text-align: center;
@@ -1066,13 +1224,37 @@ watch(projectId, async () => {
 }
 .empty-group {
   text-align: center;
-  color: #a0a8b0;
+  color: #a3adb8;
   font-size: 0.75rem;
-  padding: 1.25rem 0;
+  padding: 0.5rem 0.25rem;
   font-style: italic;
-  border: 1px dashed #c9ced4;
-  border-radius: 6px;
-  margin: 0.25rem;
+}
+.add-card {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  padding: 0.55rem 0.7rem;
+  border: 1px dashed #c6ced8;
+  border-radius: 7px;
+  color: #7b8794;
+  font-size: 0.82rem;
+  cursor: pointer;
+  background: transparent;
+  user-select: none;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+.add-card:hover,
+.add-card:focus-visible {
+  border-color: #4a90d9;
+  color: #357abd;
+  background: #f3f8ff;
+  outline: none;
+}
+.add-plus {
+  font-size: 1rem;
+  font-weight: 600;
+  line-height: 1;
 }
 
 /* 卡片：穿透 TodoItem 组件根元素 */
@@ -1088,6 +1270,7 @@ watch(projectId, async () => {
   border-radius: 7px;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
   border: none;
+  border-left: 3px solid transparent;
   padding: 0.55rem 0.7rem;
   transition: box-shadow 0.15s, transform 0.08s;
 }

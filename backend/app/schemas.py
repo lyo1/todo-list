@@ -114,6 +114,12 @@ class TodoCreate(BaseModel):
     title: str = Field(min_length=1, max_length=200, examples=["买牛奶"])
     description: str | None = Field(default=None, max_length=500, examples=["去超市买两盒牛奶"])
     priority: int = Field(default=1, ge=1, le=5, description="优先级 1-5")
+    color: str | None = Field(
+        default=None,
+        max_length=20,
+        pattern=r"^#[0-9a-fA-F]{6}$",
+        description="卡片颜色，十六进制如 #60A5FA；不传表示默认样式",
+    )
     group_id: int | None = Field(default=None, description="所属分组 id，不传或 null 表示未分组")
     project_id: int = Field(description="所属项目 id")
 
@@ -124,6 +130,9 @@ class TodoUpdate(BaseModel):
     description: str | None = None
     completed: bool | None = None
     priority: int | None = Field(default=None, ge=1, le=5)
+    color: str | None = Field(
+        default=None, max_length=20, pattern=r"^#[0-9a-fA-F]{6}$", description="卡片颜色；null 表示恢复默认"
+    )
     group_id: int | None = Field(default=None, description="移动到指定分组，null 表示移到未分组")
 
 
@@ -136,6 +145,7 @@ class TodoResponse(BaseModel):
     description: str | None
     completed: bool
     priority: int
+    color: str | None
     sort_order: int
     created_at: datetime
     owner_id: int
