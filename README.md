@@ -102,7 +102,10 @@ npm run dev
 | `SMTP_HOST` / `SMTP_PORT` | 空 / `587` | 发信服务器；`SMTP_HOST` 为空时视为本地开发，不发信、直接返回重置链接 |
 | `SMTP_USER` / `SMTP_PASSWORD` | 空 | SMTP 登录账号（不需要认证可留空） |
 | `SMTP_FROM` | 空 | 发件人地址，配置后才会真正发信 |
-| `SMTP_USE_TLS` | `true` | 是否使用 STARTTLS |
+| `SMTP_USE_TLS` | `true` | 587 端口：连接后用 STARTTLS 升级加密 |
+| `SMTP_SSL` | `false` | 465 端口：直接 SSL 连接，此时 `SMTP_USE_TLS` 设为 `false` |
+
+> 本地开发把 `backend/.env.example` 复制成 `backend/.env` 填写即可（`.env` 不入库）；Docker 部署则把同样的变量写在项目根目录 `.env` 或部署平台的环境变量里。`SMTP_HOST`、`SMTP_FROM` 留空时是开发模式：不发信，重置链接直接打印在日志并显示在页面上。
 
 ### 前端（构建时注入，`VITE_` 前缀）
 

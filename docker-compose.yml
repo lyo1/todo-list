@@ -18,6 +18,19 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
       # SQLite 为单文件写入，默认 1 个 worker；改用 PostgreSQL 后可调大
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-1}
+      # ---- 找回密码邮件（取值说明见 backend/.env.example）----
+      # 这些变量可在项目根目录的 .env 中设置，docker compose 会自动读取
+      FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:5173}
+      RESET_TOKEN_EXPIRE_MINUTES: ${RESET_TOKEN_EXPIRE_MINUTES:-30}
+      RESET_REQUEST_COOLDOWN_SECONDS: ${RESET_REQUEST_COOLDOWN_SECONDS:-60}
+      # SMTP_HOST / SMTP_FROM 留空即为开发模式：不发信，重置链接打印在日志
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SSL: ${SMTP_SSL:-false}
+      SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-}
     volumes:
       - todo-data:/app/data       # SQLite 数据库持久化
       - todo-uploads:/app/uploads # 项目封面图片持久化

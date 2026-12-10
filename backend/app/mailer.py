@@ -36,8 +36,14 @@ def send_password_reset_email(to_email: str, reset_url: str) -> bool:
     )
 
     try:
-        with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10) as server:
-            if settings.smtp_use_tls:
+        # 465 端口是 SSL 直连，587 端口是明文连接后 STARTTLS 升级
+        if settings.smtp_ssl:
+            server = smtplib.SMTP_SSL(settings.smtp_host, settings.smtp_port, timeout=10)
+        else:
+            server = smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10)
+
+        with server:
+            if not settings.smtp_ssl and settings.smtp_use_tls:
                 server.starttls()
             if settings.smtp_user:
                 server.login(settings.smtp_user, settings.smtp_password)
