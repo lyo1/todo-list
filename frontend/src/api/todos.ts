@@ -6,6 +6,7 @@ export interface Todo {
   description: string | null
   completed: boolean
   priority: number
+  sort_order: number
   created_at: string
   owner_id: number
 }
@@ -55,4 +56,8 @@ export function updateTodo(id: number, payload: TodoUpdate) {
 
 export function deleteTodo(id: number) {
   return client.delete(`/todos/${id}`)
+}
+
+export function reorderTodos(orderedIds: number[]) {
+  return client.post<Todo[]>('/todos/reorder', { ordered_ids: orderedIds })
 }

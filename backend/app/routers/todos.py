@@ -8,12 +8,13 @@ Todo 路由 - CRUD 操作
 """
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.auth import get_current_user
 from app.database import get_db
 from app.models import Todo, User
-from app.schemas import TodoCreate, TodoResponse, TodoUpdate
+from app.schemas import TodoCreate, TodoReorder, TodoResponse, TodoUpdate
 
 router = APIRouter(prefix="/todos", tags=["待办事项"])
 
@@ -24,8 +25,14 @@ def create_todo(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """创建一条待办事项"""
-    todo = Todo(**todo_in.model_dump(), owner_id=current_user.id)
+    """创建一条待办事项 - 自动追加到列表末尾"""
+    max_order = (
+        db.query(func.max(Todo.sort_order))
+        .filter(Todo.owner_id == current_user.id)
+        .scalar()
+    )
+    next_order = (max_order or 0) + 1
+    todo = Todo(**todo_in.model_dump(), owner_id=current_user.id, sort_order=next_order)
     db.add(todo)
     db.commit()
     db.refresh(todo)
@@ -47,7 +54,45 @@ def list_todos(
         query = query.filter(Todo.completed == completed)
     if priority is not None:
         query = query.filter(Todo.priority == priority)
-    return query.order_by(Todo.created_at.desc()).offset(skip).limit(limit).all()
+    return (
+        query.order_by(Todo.sort_order.asc(), Todo.created_at.desc())
+        .offset(skip)
+        .limit(limit)
+        .all()
+    )
+
+
+@router.post("/reorder", response_model=list[TodoResponse])
+def reorder_todos(
+    body: TodoReorder,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """按给定 id 顺序批量重排当前用户的待办事项（拖拽排序写回）"""
+    ordered_ids = body.ordered_ids
+    if len(ordered_ids) != len(set(ordered_ids)):
+        raise HTTPException(status_code=400, detail="ordered_ids 不能包含重复 id")
+
+    todos = (
+        db.query(Todo)
+        .filter(Todo.owner_id == current_user.id, Todo.id.in_(ordered_ids))
+        .all()
+    )
+    if len(todos) != len(ordered_ids):
+        raise HTTPException(status_code=400, detail="存在不属于当前用户的待办 id")
+
+    todo_map = {todo.id: todo for todo in todos}
+    for index, todo_id in enumerate(ordered_ids):
+        todo_map[todo_id].sort_order = index
+
+    db.commit()
+
+    return (
+        db.query(Todo)
+        .filter(Todo.owner_id == current_user.id)
+        .order_by(Todo.sort_order.asc(), Todo.created_at.desc())
+        .all()
+    )
 
 
 @router.get("/{todo_id}", response_model=TodoResponse)

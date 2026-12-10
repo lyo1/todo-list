@@ -57,6 +57,56 @@ class TestTodoCRUD:
         assert resp.status_code == 404
 
 
+class TestTodoReorder:
+    def _create_todos(self, client, auth_headers, titles):
+        ids = []
+        for title in titles:
+            resp = client.post("/todos/", json={"title": title}, headers=auth_headers)
+            ids.append(resp.json()["id"])
+        return ids
+
+    def test_reorder_changes_and_persists_order(self, client, auth_headers):
+        ids = self._create_todos(client, auth_headers, ["一", "二", "三"])
+        new_order = [ids[2], ids[0], ids[1]]
+        resp = client.post(
+            "/todos/reorder", json={"ordered_ids": new_order}, headers=auth_headers
+        )
+        assert resp.status_code == 200
+        assert [t["id"] for t in resp.json()] == new_order
+        # 顺序应持久化，刷新列表后保持一致
+        listed = client.get("/todos/", headers=auth_headers).json()
+        assert [t["id"] for t in listed] == new_order
+
+    def test_reorder_duplicate_ids_rejected(self, client, auth_headers):
+        ids = self._create_todos(client, auth_headers, ["a", "b"])
+        resp = client.post(
+            "/todos/reorder",
+            json={"ordered_ids": [ids[0], ids[0]]},
+            headers=auth_headers,
+        )
+        assert resp.status_code == 400
+
+    def test_reorder_foreign_id_rejected(self, client, auth_headers):
+        ids = self._create_todos(client, auth_headers, ["a"])
+        resp = client.post(
+            "/todos/reorder",
+            json={"ordered_ids": [ids[0], 99999]},
+            headers=auth_headers,
+        )
+        assert resp.status_code == 400
+
+    def test_reorder_unauthorized(self, client):
+        resp = client.post("/todos/reorder", json={"ordered_ids": [1]})
+        assert resp.status_code == 401
+
+    def test_new_todo_appended_at_end(self, client, auth_headers):
+        ids = self._create_todos(client, auth_headers, ["一", "二"])
+        resp = client.post("/todos/", json={"title": "三"}, headers=auth_headers)
+        new_id = resp.json()["id"]
+        listed = client.get("/todos/", headers=auth_headers).json()
+        assert [t["id"] for t in listed] == [*ids, new_id]
+
+
 class TestAuth:
     def test_register(self, client):
         resp = client.post("/auth/register", json={

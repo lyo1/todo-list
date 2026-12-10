@@ -31,6 +31,7 @@ class Todo(Base):
     description: Mapped[str | None] = mapped_column(String(500), default=None)
     completed: Mapped[bool] = mapped_column(default=False)
     priority: Mapped[int] = mapped_column(default=1)
+    sort_order: Mapped[int] = mapped_column(default=0, index=True)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
 

@@ -37,8 +37,14 @@ class TodoResponse(BaseModel):
     description: str | None
     completed: bool
     priority: int
+    sort_order: int
     created_at: datetime
     owner_id: int
+
+
+class TodoReorder(BaseModel):
+    """拖拽排序的请求体 - 按数组顺序重排"""
+    ordered_ids: list[int] = Field(min_length=1, description="重排后的 todo id 列表，按先后顺序排列")
 
 
 # ---- User 模式 ----

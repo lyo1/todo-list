@@ -5,6 +5,7 @@ import {
   createTodo,
   updateTodo,
   deleteTodo,
+  reorderTodos,
   type Todo,
   type TodoCreate,
 } from '../api/todos'
@@ -34,6 +35,82 @@ const stats = computed(() => {
   const done = todos.value.filter((t) => t.completed).length
   return { total, done, pending: total - done }
 })
+
+// 仅在未筛选时允许拖拽排序，避免只重排可见子集而打乱被隐藏项的顺序
+const canReorder = computed(
+  () => filterCompleted.value === 'all' && filterPriority.value === 'all',
+)
+
+// ---- 拖拽排序 ----
+const dragId = ref<number | null>(null)
+const dragOverId = ref<number | null>(null)
+const dragOverPos = ref<'before' | 'after' | null>(null)
+// 用于丢弃过期请求的结果，避免快速连续拖拽时旧响应覆盖新顺序
+let reorderGen = 0
+
+function onDragStart(todo: Todo, e: DragEvent) {
+  dragId.value = todo.id
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', String(todo.id))
+  }
+}
+
+function onDragOver(todo: Todo, e: DragEvent) {
+  e.preventDefault()
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
+  if (!canReorder.value || dragId.value === null || dragId.value === todo.id) {
+    dragOverId.value = null
+    dragOverPos.value = null
+    return
+  }
+  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+  dragOverPos.value = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+  dragOverId.value = todo.id
+}
+
+function onDrop(todo: Todo, e: DragEvent) {
+  e.preventDefault()
+  const fromId = dragId.value
+  const pos = dragOverPos.value
+  clearDragState()
+  if (!canReorder.value || fromId === null || fromId === todo.id || pos === null) return
+  moveItem(fromId, todo.id, pos)
+}
+
+function onDragEnd() {
+  clearDragState()
+}
+
+function clearDragState() {
+  dragId.value = null
+  dragOverId.value = null
+  dragOverPos.value = null
+}
+
+function moveItem(fromId: number, targetId: number, position: 'before' | 'after') {
+  const list = [...todos.value]
+  const fromIdx = list.findIndex((t) => t.id === fromId)
+  if (fromIdx === -1) return
+  const [moved] = list.splice(fromIdx, 1)
+  let targetIdx = list.findIndex((t) => t.id === targetId)
+  if (targetIdx === -1) return
+  if (position === 'after') targetIdx += 1
+  list.splice(targetIdx, 0, moved)
+  void persistOrder(list)
+}
+
+async function persistOrder(list: Todo[]) {
+  const gen = ++reorderGen
+  todos.value = list // 乐观更新，先让视图响应
+  try {
+    const { data } = await reorderTodos(list.map((t) => t.id))
+    if (gen === reorderGen) todos.value = data
+  } catch {
+    // 写回失败则回滚为服务端最新顺序
+    if (gen === reorderGen) await load()
+  }
+}
 
 async function load() {
   loading.value = true
@@ -207,16 +284,34 @@ onMounted(async () => {
 
     <div v-if="loading" class="loading">加载中...</div>
     <div v-else-if="todos.length === 0" class="empty">暂无待办事项</div>
-    <ul v-else class="todo-list">
-      <TodoItem
-        v-for="todo in todos"
-        :key="todo.id"
-        :todo="todo"
-        @toggle="handleToggle"
-        @edit="startEdit"
-        @delete="handleDelete"
-      />
-    </ul>
+    <template v-else>
+      <p class="drag-hint">
+        {{ canReorder ? '提示：按住列表项上下拖动可调整顺序' : '调整顺序前请先清除筛选条件' }}
+      </p>
+      <ul class="todo-list">
+        <TodoItem
+          v-for="todo in todos"
+          :key="todo.id"
+          :todo="todo"
+          :draggable="canReorder"
+          :class="[
+            'todo-row',
+            {
+              dragging: dragId === todo.id,
+              'drag-over-before': dragOverId === todo.id && dragOverPos === 'before',
+              'drag-over-after': dragOverId === todo.id && dragOverPos === 'after',
+            },
+          ]"
+          @dragstart="onDragStart(todo, $event)"
+          @dragover="onDragOver(todo, $event)"
+          @drop="onDrop(todo, $event)"
+          @dragend="onDragEnd"
+          @toggle="handleToggle"
+          @edit="startEdit"
+          @delete="handleDelete"
+        />
+      </ul>
+    </template>
   </div>
 </template>
 
@@ -394,5 +489,24 @@ onMounted(async () => {
   gap: 0.75rem;
   justify-content: flex-end;
   margin-top: 1rem;
+}
+.drag-hint {
+  text-align: center;
+  font-size: 0.8rem;
+  color: #999;
+  margin: 0 0 0.5rem 0;
+}
+.todo-row {
+  cursor: grab;
+}
+.todo-row.dragging {
+  opacity: 0.4;
+  cursor: grabbing;
+}
+.todo-row.drag-over-before {
+  border-top: 2px solid #4a90d9;
+}
+.todo-row.drag-over-after {
+  border-bottom: 2px solid #4a90d9;
 }
 </style>
