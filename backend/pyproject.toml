@@ -11,6 +11,7 @@ dependencies = [
     "bcrypt>=4.0,<5",
     "python-multipart>=0.0.9",
     "alembic>=1.13",
+    "psycopg[binary]>=3.2",
 ]
 
 [project.optional-dependencies]
@@ -23,6 +24,10 @@ dev = [
 
 [tool.setuptools.packages.find]
 include = ["app*"]
+
+[[tool.uv.index]]
+url = "https://mirrors.aliyun.com/pypi/simple/"
+default = true
 
 [dependency-groups]
 dev = [

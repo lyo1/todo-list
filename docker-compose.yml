@@ -1,23 +1,50 @@
-# Todo Demo 容器化部署：后端 FastAPI(:8000) + 前端 Nginx(:5173)
-# 用法：
-#   SECRET_KEY=$(openssl rand -hex 32) docker compose up -d --build
-# 前端固定映射到 5173，与后端 app/main.py 中写死的 CORS 白名单
-# http://localhost:5173 保持一致；换端口需同步修改后端 allow_origins。
+# Todo Demo 容器化部署：PostgreSQL + 后端 FastAPI(:8000) + 前端 Nginx(:5173)
+# 用法（.env 需提供 SECRET_KEY 与 POSTGRES_PASSWORD）：
+#   docker compose up -d --build
+# 前端固定映射到 5173；CORS_ORIGINS / VITE_API_BASE_URL 在 .env 中按实际访问地址配置。
+
+# 全服务统一日志轮转，防止日志占满磁盘
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 
 services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: todo-postgres
+    environment:
+      POSTGRES_USER: todo
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env 中设置 POSTGRES_PASSWORD}
+      POSTGRES_DB: todo
+    volumes:
+      - todo-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U todo -d todo"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+    logging: *default-logging
+    # 仅供 compose 内网访问，不对宿主机/公网暴露端口
+
   backend:
     build: ./backend
     image: todo-demo-backend:latest
     container_name: todo-backend
+    depends_on:
+      postgres:
+        condition: service_healthy
     environment:
       # 生产环境务必替换（可用 $(openssl rand -hex 32) 生成）
       SECRET_KEY: ${SECRET_KEY:-please-change-this-secret-key}
-      DATABASE_URL: sqlite:////app/data/todo.db
+      DATABASE_URL: postgresql+psycopg://todo:${POSTGRES_PASSWORD}@postgres:5432/todo
       ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-30}
       # CORS 白名单，逗号分隔；公网部署时设为前端实际访问地址
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173}
-      # SQLite 为单文件写入，默认 1 个 worker；改用 PostgreSQL 后可调大
-      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-1}
+      # PostgreSQL 支持多 worker；2GB 内存机器建议 2
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
       # ---- 找回密码邮件（取值说明见 backend/.env.example）----
       # 这些变量可在项目根目录的 .env 中设置，docker compose 会自动读取
       FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:5173}
@@ -32,11 +59,29 @@ services:
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       SMTP_FROM: ${SMTP_FROM:-}
     volumes:
-      - todo-data:/app/data       # SQLite 数据库持久化
+      - todo-data:/app/data       # 旧 SQLite 数据保留（迁移源/回滚备份）
       - todo-uploads:/app/uploads # 项目封面图片持久化
     ports:
       - "8000:8000"
     restart: unless-stopped
+    logging: *default-logging
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: todo-caddy
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data      # 证书与 ACME 账户持久化，避免重启重复签发
+      - caddy-config:/config
+    ports:
+      - "80:80"
+      - "443:443"
+      - "8443:8443"
+    depends_on:
+      - frontend
+      - backend
+    restart: unless-stopped
+    logging: *default-logging
 
   frontend:
     build:
@@ -52,7 +97,11 @@ services:
     ports:
       - "5173:80"
     restart: unless-stopped
+    logging: *default-logging
 
 volumes:
+  caddy-data:
+  caddy-config:
+  todo-pgdata:
   todo-data:
   todo-uploads:
