@@ -20,6 +20,7 @@ import {
 } from '../api/groups'
 import {
   getProject,
+  updateProject,
   listProjectMembers,
   addProjectMember,
   updateProjectMemberRole,
@@ -44,6 +45,7 @@ const projectId = computed(() => {
   return Number.isInteger(n) && n > 0 ? n : null
 })
 const projectName = ref('')
+const projectDescription = ref<string | null>(null)
 const projectError = ref(false)
 
 // ---- 协作与权限 ----
@@ -198,6 +200,7 @@ async function loadProject() {
   try {
     const { data } = await getProject(projectId.value)
     projectName.value = data.name
+    projectDescription.value = data.description
     projectRole.value = data.role
     memberCount.value = data.member_count
     projectError.value = false
@@ -578,6 +581,45 @@ async function persistGroupOrder(list: Group[]) {
   }
 }
 
+// ---- 项目设置（管理员及以上） ----
+const showSettings = ref(false)
+const savingSettings = ref(false)
+const settingsError = ref('')
+const settingsName = ref('')
+const settingsDescription = ref('')
+
+function openSettings() {
+  if (!canManage.value) return
+  settingsName.value = projectName.value
+  settingsDescription.value = projectDescription.value ?? ''
+  settingsError.value = ''
+  showSettings.value = true
+}
+
+function closeSettings() {
+  if (savingSettings.value) return
+  showSettings.value = false
+}
+
+async function saveSettings() {
+  const name = settingsName.value.trim()
+  if (!name || projectId.value === null || !canManage.value) return
+  savingSettings.value = true
+  settingsError.value = ''
+  try {
+    const { data } = await updateProject(projectId.value, name, {
+      description: settingsDescription.value.trim() || null,
+    })
+    projectName.value = data.name
+    projectDescription.value = data.description
+    showSettings.value = false
+  } catch (err) {
+    settingsError.value = apiError(err, '保存失败，请稍后再试')
+  } finally {
+    savingSettings.value = false
+  }
+}
+
 // ---- 成员管理 ----
 function apiError(err: unknown, fallback: string): string {
   const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
@@ -696,6 +738,7 @@ function handleKeydown(e: KeyboardEvent) {
   if (showAddModal.value) closeAddModal()
   if (editingTodo.value) cancelEdit()
   if (showMembers.value) closeMembers()
+  if (showSettings.value) closeSettings()
 }
 
 function handleLogout() {
@@ -734,6 +777,9 @@ watch(projectId, async () => {
         <span>{{ projectName || '加载中...' }}</span>
       </h1>
       <div class="header-right">
+        <button v-if="canManage" class="btn-secondary settings-btn" @click="openSettings">
+          项目设置
+        </button>
         <button
           v-if="projectRole"
           class="role-chip"
@@ -1045,6 +1091,54 @@ watch(projectId, async () => {
       </div>
     </template>
     </template>
+
+    <!-- 项目设置 -->
+    <div v-if="showSettings" class="modal-overlay" @click.self="closeSettings">
+      <div class="modal-card" @click.stop>
+        <div class="modal-head">
+          <div class="modal-title">
+            <h3>项目设置</h3>
+            <span class="modal-sub">管理员及以上可以修改项目信息</span>
+          </div>
+          <button type="button" class="modal-close" title="关闭" @click="closeSettings">
+            &#10005;
+          </button>
+        </div>
+        <p v-if="settingsError" class="member-error">{{ settingsError }}</p>
+        <form @submit.prevent="saveSettings">
+          <div class="form-group">
+            <label for="project-name">项目名称</label>
+            <input
+              id="project-name"
+              v-model="settingsName"
+              type="text"
+              maxlength="100"
+              required
+            />
+          </div>
+          <div class="form-group">
+            <label for="project-desc">项目描述</label>
+            <input
+              id="project-desc"
+              v-model="settingsDescription"
+              type="text"
+              maxlength="500"
+              placeholder="一句话说明这个项目（可选）"
+            />
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn-secondary" @click="closeSettings">取消</button>
+            <button
+              type="submit"
+              class="btn-primary"
+              :disabled="savingSettings || !settingsName.trim()"
+            >
+              {{ savingSettings ? '保存中...' : '保存' }}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
 
     <!-- 成员与权限 -->
     <div v-if="showMembers" class="modal-overlay" @click.self="closeMembers">
