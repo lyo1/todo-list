@@ -7,6 +7,7 @@ FastAPI 教程项目 - 应用入口
   - 中间件添加
 """
 
+import logging
 import os
 import time
 from pathlib import Path
@@ -25,9 +26,40 @@ app = FastAPI(
     version="0.1.0",
 )
 
+logger = logging.getLogger("app")
+
+
+# ---- 中间件 ----
+# 注意注册顺序：add_middleware 后注册的在外层。
+# 异常兜底在 CORS 内层，返回的 500 响应会再经过 CORS 补上跨域头；
+# 否则浏览器会把「后端 500」显示成误导性的 CORS 报错。
+
+@app.middleware("http")
+async def catch_unhandled_errors(request: Request, call_next):
+    try:
+        return await call_next(request)
+    except Exception:
+        logger.exception("未处理异常: %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "服务器内部错误，请稍后重试"},
+        )
+
+
+# 本地开发默认放行 Vite 的 localhost / 127.0.0.1（dev 5173、preview 4173），
+# 避免换个访问地址就被浏览器拦下；部署时用 CORS_ORIGINS 覆盖，多个来源用英文逗号分隔。
+DEFAULT_CORS_ORIGINS = [
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:4173",
+    "http://127.0.0.1:4173",
+]
+_cors_env = os.getenv("CORS_ORIGINS", "")
+CORS_ORIGINS = [origin.strip() for origin in _cors_env.split(",") if origin.strip()] or DEFAULT_CORS_ORIGINS
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=os.getenv("CORS_ORIGINS", "http://localhost:5173").split(","),
+    allow_origins=CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
