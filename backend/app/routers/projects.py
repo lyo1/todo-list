@@ -136,8 +136,32 @@ def create_project(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """创建一个项目，创建者自动成为项目所有者"""
+    """创建一个项目，创建者自动成为项目所有者，可同时邀请参与人员"""
     _get_workspace_or_404(db, project_in.workspace_id, current_user.id)
+
+    # 先把「参与人员」解析成用户，避免项目建好了才发现某个用户不存在
+    invitees: list[tuple[int, str]] = []
+    seen: set[int] = {current_user.id}
+    for member_in in project_in.members:
+        if member_in.role not in ASSIGNABLE_ROLES:
+            raise HTTPException(status_code=400, detail="成员角色只能是只读、读写或管理员")
+        keyword = member_in.username.strip()
+        target = (
+            db.query(User)
+            .filter(or_(User.username == keyword, User.email == keyword))
+            .first()
+        )
+        if target is None:
+            raise HTTPException(
+                status_code=404, detail=f"未找到用户「{keyword}」，请确认用户名或邮箱"
+            )
+        if target.id in seen:
+            raise HTTPException(
+                status_code=400, detail=f"「{keyword}」重复添加，或就是你自己"
+            )
+        seen.add(target.id)
+        invitees.append((target.id, member_in.role))
+
     max_order = (
         db.query(func.max(Project.sort_order))
         .filter(Project.workspace_id == project_in.workspace_id)
@@ -157,9 +181,11 @@ def create_project(
     db.add(
         ProjectMember(project_id=project.id, user_id=current_user.id, role=ROLE_OWNER)
     )
+    for user_id, role in invitees:
+        db.add(ProjectMember(project_id=project.id, user_id=user_id, role=role))
     db.commit()
     db.refresh(project)
-    return _project_response(project, ROLE_OWNER, 1)
+    return _project_response(project, ROLE_OWNER, 1 + len(invitees))
 
 
 @router.get("/", response_model=list[ProjectResponse])
@@ -266,7 +292,12 @@ def reorder_projects(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """按给定 id 顺序批量重排项目（同一工作区内，仅工作区所有者可操作）"""
+    """项目拖拽排序 / 跨工作区移动（仅工作区所有者可操作）
+
+    - 不传 workspace_id：在同一工作区内重排
+    - 传 workspace_id：列表里的项目全部归入该工作区，并按列表顺序排好，
+      前端拖拽项目到另一个工作区时就是靠这个参数一次完成「换归属 + 定位」
+    """
     ordered_ids = body.ordered_ids
     if len(ordered_ids) != len(set(ordered_ids)):
         raise HTTPException(status_code=400, detail="ordered_ids 不能包含重复 id")
@@ -280,14 +311,21 @@ def reorder_projects(
     if len(projects) != len(ordered_ids):
         raise HTTPException(status_code=400, detail="存在不属于当前用户的项目 id")
 
-    workspace_ids = {p.workspace_id for p in projects}
-    if len(workspace_ids) != 1:
-        raise HTTPException(status_code=400, detail="只能在同一工作区内重排项目")
-    workspace_id = next(iter(workspace_ids))
+    if body.workspace_id is not None:
+        # 跨工作区拖拽：目标工作区必须也是当前用户的
+        target = _get_workspace_or_404(db, body.workspace_id, current_user.id)
+        workspace_id = target.id
+    else:
+        workspace_ids = {p.workspace_id for p in projects}
+        if len(workspace_ids) != 1:
+            raise HTTPException(status_code=400, detail="只能在同一工作区内重排项目")
+        workspace_id = next(iter(workspace_ids))
 
     project_map = {p.id: p for p in projects}
     for index, project_id in enumerate(ordered_ids):
-        project_map[project_id].sort_order = index
+        project = project_map[project_id]
+        project.workspace_id = workspace_id
+        project.sort_order = index
 
     db.commit()
 

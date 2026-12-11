@@ -32,6 +32,8 @@ class WorkspaceResponse(BaseModel):
     id: int
     name: str
     sort_order: int
+    # 默认工作区标记：不可删除，删除其他工作区时其项目迁入这里
+    is_default: bool = False
     created_at: datetime
     owner_id: int
 
@@ -43,12 +45,26 @@ class WorkspaceReorder(BaseModel):
 
 # ---- Project 模式 ----
 
+class ProjectMemberInvite(BaseModel):
+    """创建项目时一并邀请的成员（按用户名或注册邮箱匹配已有用户）"""
+    username: str = Field(min_length=1, max_length=100, description="对方用户名或注册邮箱")
+    role: str = Field(
+        default="editor",
+        pattern=r"^(viewer|editor|admin)$",
+        description="成员角色：viewer 只读 / editor 读写 / admin 管理员",
+    )
+
+
 class ProjectCreate(BaseModel):
     """创建项目的请求体"""
     name: str = Field(min_length=1, max_length=100, examples=["官网改版"])
     workspace_id: int = Field(description="所属工作区 id")
     description: str | None = Field(default=None, max_length=500, description="项目描述")
     cover: str | None = Field(default=None, max_length=500, description="项目封面路径，如 /uploads/xxx.jpg")
+    members: list[ProjectMemberInvite] = Field(
+        default_factory=list,
+        description="创建时直接邀请的成员；一次建好项目并把参与人员加进去",
+    )
 
 
 class ProjectUpdate(BaseModel):
@@ -79,8 +95,16 @@ class ProjectResponse(BaseModel):
 
 
 class ProjectReorder(BaseModel):
-    """项目拖拽排序的请求体（在指定工作区内重排）"""
+    """项目拖拽排序的请求体
+
+    - 只传 ordered_ids：在项目当前所在的工作区内重排
+    - 同时传 workspace_id：把这个列表里的项目移动到该工作区（跨工作区拖拽），并按列表顺序排好
+    """
     ordered_ids: list[int] = Field(min_length=1, description="重排后的项目 id 列表，按先后顺序排列")
+    workspace_id: int | None = Field(
+        default=None,
+        description="目标工作区 id；传入表示把列表中的项目移动到该工作区（拖拽改变归属）",
+    )
 
 
 # ---- 项目成员（协作）模式 ----
