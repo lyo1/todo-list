@@ -5,6 +5,7 @@ import { register } from '../api/auth'
 
 const router = useRouter()
 const username = ref('')
+const nickname = ref('')
 const email = ref('')
 const password = ref('')
 const error = ref('')
@@ -14,7 +15,12 @@ async function handleRegister() {
   error.value = ''
   loading.value = true
   try {
-    await register({ username: username.value, email: email.value, password: password.value })
+    await register({
+      username: username.value,
+      nickname: nickname.value.trim(),
+      email: email.value,
+      password: password.value,
+    })
     router.push('/login')
   } catch (e: any) {
     error.value = e.response?.data?.detail || '注册失败'
@@ -40,6 +46,19 @@ async function handleRegister() {
             maxlength="50"
             autocomplete="username"
             placeholder="至少3个字符"
+          />
+        </div>
+        <div class="form-group">
+          <label for="nickname">昵称</label>
+          <input
+            id="nickname"
+            v-model="nickname"
+            type="text"
+            required
+            minlength="1"
+            maxlength="20"
+            autocomplete="nickname"
+            placeholder="展示给协作者的名字，可以重名"
           />
         </div>
         <div class="form-group">

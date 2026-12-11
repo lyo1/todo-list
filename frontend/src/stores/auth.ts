@@ -22,6 +22,16 @@ export function clearAuth() {
   localStorage.removeItem('token')
 }
 
+export function setUser(user: UserResponse | null) {
+  authState.user = user
+}
+
+/** 展示名：昵称优先，缺失时退回用户名 */
+export function displayName(user: Pick<UserResponse, 'nickname' | 'username'> | null): string {
+  if (!user) return ''
+  return user.nickname?.trim() || user.username
+}
+
 export async function fetchUser() {
   if (!authState.token) return
   try {

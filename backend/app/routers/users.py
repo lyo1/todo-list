@@ -30,6 +30,7 @@ from app.schemas import (
     Token,
     UserCreate,
     UserResponse,
+    UserUpdate,
 )
 
 router = APIRouter(prefix="/auth", tags=["认证"])
@@ -48,6 +49,8 @@ def register(user_in: UserCreate, db: Session = Depends(get_db)):
 
     user = User(
         username=user_in.username,
+        # 界面层昵称必填；接口层没传时退回用户名，保证展示名永远有值
+        nickname=(user_in.nickname or user_in.username).strip(),
         email=user_in.email,
         hashed_password=hash_password(user_in.password),
     )
@@ -71,6 +74,40 @@ def login(form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get
 @router.get("/me", response_model=UserResponse)
 def get_me(current_user: User = Depends(get_current_user)):
     """获取当前登录用户信息"""
+    return current_user
+
+
+@router.patch("/me", response_model=UserResponse)
+def update_me(
+    payload: UserUpdate,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """更新当前用户的昵称与头像
+
+    - 只处理请求里显式出现的字段，没传的保持原样
+    - 头像必须是本站上传接口返回的 /uploads/ 路径，避免被写成任意外链
+    - avatar_url 传空或 null 表示清除，回退到首字母兜底头像
+    """
+    data = payload.model_dump(exclude_unset=True)
+
+    if "nickname" in data:
+        nickname = (data["nickname"] or "").strip()
+        if not nickname:
+            raise HTTPException(status_code=400, detail="昵称不能为空")
+        current_user.nickname = nickname
+
+    if "avatar_url" in data:
+        avatar_url = (data["avatar_url"] or "").strip()
+        if avatar_url:
+            if not avatar_url.startswith("/uploads/") or ".." in avatar_url:
+                raise HTTPException(status_code=400, detail="头像地址无效，请重新上传")
+            current_user.avatar_url = avatar_url
+        else:
+            current_user.avatar_url = None
+
+    db.commit()
+    db.refresh(current_user)
     return current_user
 
 

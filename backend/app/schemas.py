@@ -74,6 +74,16 @@ class ProjectUpdate(BaseModel):
     cover: str | None = Field(default=None, max_length=500)
 
 
+class MemberBrief(BaseModel):
+    """成员精简信息：用于右上角头像堆叠、项目卡头像预览，避免带邮箱等隐私字段"""
+    user_id: int
+    username: str
+    nickname: str | None = None
+    avatar_url: str | None = None
+    role: str
+    is_owner: bool = False
+
+
 class ProjectResponse(BaseModel):
     """项目响应模型
 
@@ -92,6 +102,11 @@ class ProjectResponse(BaseModel):
     # 当前用户在该项目中的角色：viewer / editor / admin / owner
     role: str | None = None
     member_count: int = 0
+    # 项目卡上的头像预览（最多 4 个，按角色排序）
+    member_preview: list[MemberBrief] = Field(default_factory=list)
+    # 任务总数 / 未完成数，列表页批量聚合，避免前端逐个项目统计
+    todo_total: int = 0
+    todo_pending: int = 0
 
 
 class ProjectReorder(BaseModel):
@@ -133,10 +148,27 @@ class ProjectMemberResponse(BaseModel):
     """项目成员响应模型"""
     user_id: int
     username: str
+    nickname: str | None = None
+    avatar_url: str | None = None
     email: str
     role: str
     joined_at: datetime
     is_owner: bool = False
+
+
+class GroupTaskStats(BaseModel):
+    """单个分组的任务统计；group_id 为 None 表示「未分组」"""
+    group_id: int | None
+    total: int = 0
+    pending: int = 0
+
+
+class ProjectStats(BaseModel):
+    """项目任务统计，不受列表筛选与分页影响"""
+    total: int = 0
+    pending: int = 0
+    completed: int = 0
+    groups: list[GroupTaskStats] = Field(default_factory=list)
 
 
 class ProjectTransfer(BaseModel):
@@ -231,8 +263,15 @@ class TodoReorder(BaseModel):
 # ---- User 模式 ----
 
 class UserCreate(BaseModel):
-    """注册用户的请求体"""
+    """注册用户的请求体
+
+    nickname 在界面层必填；接口层不传时回退为 username，
+    既保证展示名永远有值，也兼容老客户端与历史脚本。
+    """
     username: str = Field(min_length=3, max_length=50, examples=["zhangsan"])
+    nickname: str | None = Field(
+        default=None, min_length=1, max_length=20, examples=["张三"], description="展示用昵称，允许重复"
+    )
     email: EmailStr = Field(examples=["zhangsan@example.com"])
     password: str = Field(min_length=6, max_length=100)
 
@@ -243,8 +282,18 @@ class UserResponse(BaseModel):
 
     id: int
     username: str
+    nickname: str | None = None
+    avatar_url: str | None = None
     email: str
     created_at: datetime
+
+
+class UserUpdate(BaseModel):
+    """更新当前用户资料：昵称必填校验、头像只接受本站上传路径"""
+    nickname: str | None = Field(default=None, min_length=1, max_length=20)
+    avatar_url: str | None = Field(
+        default=None, max_length=500, description="头像路径，如 /uploads/xxx.jpg；传 null 表示清除"
+    )
 
 
 # ---- Auth 模式 ----

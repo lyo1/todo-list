@@ -20,6 +20,7 @@ import {
 } from '../api/groups'
 import {
   getProject,
+  getProjectStats,
   updateProject,
   listProjectMembers,
   addProjectMember,
@@ -27,14 +28,20 @@ import {
   removeProjectMember,
   transferProject,
   ROLE_LABELS,
+  type GroupTaskStats,
   type ProjectMember,
   type ProjectRole,
+  type ProjectStats,
 } from '../api/projects'
-import { authState, clearAuth, fetchUser } from '../stores/auth'
+import { authState, clearAuth, displayName, fetchUser } from '../stores/auth'
 import { useRouter, useRoute } from 'vue-router'
 import TodoItem from '../components/TodoItem.vue'
 import TodoColorPicker from '../components/TodoColorPicker.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import UserAvatar from '../components/UserAvatar.vue'
+import MemberAvatarStack from '../components/MemberAvatarStack.vue'
+import ProfileDialog from '../components/ProfileDialog.vue'
+import CountBadge from '../components/CountBadge.vue'
 import { useConfirm } from '../composables/useConfirm'
 
 const router = useRouter()
@@ -67,6 +74,20 @@ const addMemberForm = reactive({
 })
 
 const myUserId = computed(() => authState.user?.id ?? null)
+/** 头部展示的我的昵称（昵称优先，兜底用户名） */
+const myName = computed(() => displayName(authState.user))
+const showProfile = ref(false)
+
+// 任务统计走服务端聚合，不受筛选与分页影响
+const projectStats = ref<ProjectStats>({ total: 0, pending: 0, completed: 0, groups: [] })
+const groupStatsMap = computed(() => {
+  const map = new Map<number | null, GroupTaskStats>()
+  for (const item of projectStats.value.groups) map.set(item.group_id, item)
+  return map
+})
+function groupStatsOf(groupId: number | null): GroupTaskStats {
+  return groupStatsMap.value.get(groupId) ?? { group_id: groupId, total: 0, pending: 0 }
+}
 /** 能编辑内容：读写 / 管理员 / 所有者 */
 const canEdit = computed(
   () => projectRole.value === 'editor' || projectRole.value === 'admin' || projectRole.value === 'owner',
@@ -141,9 +162,9 @@ function isCollapsed(key: string) {
 
 // ---- 统计 ----
 const stats = computed(() => {
-  const total = todos.value.length
-  const done = todos.value.filter((t) => t.completed).length
-  return { total, done, pending: total - done }
+  const total = projectStats.value.total
+  const pending = projectStats.value.pending
+  return { total, done: total - pending, pending }
 })
 
 // 仅在未筛选时允许待办拖拽排序，避免只重排可见子集而打乱被隐藏项的顺序
@@ -225,9 +246,14 @@ async function load(showLoading = true) {
       params.completed = filterCompleted.value === 'true'
     if (filterPriority.value !== 'all')
       params.priority = Number(filterPriority.value)
-    const [g, t] = await Promise.all([listGroups(pid), listTodos(params)])
+    const [g, t, s] = await Promise.all([
+      listGroups(pid),
+      listTodos(params),
+      getProjectStats(pid).catch(() => null),
+    ])
     groups.value = g.data
     todos.value = t.data
+    if (s) projectStats.value = s.data
   } finally {
     if (showLoading) loading.value = false
   }
@@ -775,7 +801,7 @@ onMounted(async () => {
   window.addEventListener('keydown', handleKeydown)
   await fetchUser()
   await loadProject()
-  await load()
+  await Promise.all([load(), loadMembers().catch(() => undefined)])
 })
 
 onBeforeUnmount(() => {
@@ -786,10 +812,11 @@ watch(projectId, async () => {
   projectRole.value = null
   memberCount.value = 0
   members.value = []
+  projectStats.value = { total: 0, pending: 0, completed: 0, groups: [] }
   await loadProject()
   groups.value = []
   todos.value = []
-  await load()
+  await Promise.all([load(), loadMembers().catch(() => undefined)])
 })
 </script>
 
@@ -814,12 +841,41 @@ watch(projectId, async () => {
         >
           {{ roleText(projectRole) }} · {{ memberCount }} 人
         </button>
+        <div v-if="members.length" class="member-stack-slot">
+          <MemberAvatarStack
+            :members="members"
+            :current-user-id="myUserId"
+            :size="30"
+            :max-count="6"
+          />
+        </div>
         <div class="user-info">
-          <span v-if="authState.user">{{ authState.user.username }}</span>
+          <button
+            type="button"
+            class="user-me"
+            title="编辑我的昵称和头像"
+            @click="showProfile = true"
+          >
+            <UserAvatar
+              :name="myName"
+              :src="authState.user?.avatar_url"
+              :user-id="myUserId"
+              :size="28"
+              :ring="false"
+            />
+            <span class="user-me-name">{{ myName }}</span>
+          </button>
           <button class="btn-link" @click="handleLogout">退出</button>
         </div>
       </div>
     </header>
+
+    <ProfileDialog
+      :open="showProfile"
+      :user="authState.user"
+      @close="showProfile = false"
+      @saved="loadMembers"
+    />
 
     <div v-if="!projectError && projectRole === 'viewer'" class="readonly-banner">
       你以只读身份参与本项目，可以查看全部内容，但不能修改。
@@ -1046,7 +1102,12 @@ watch(projectId, async () => {
           </template>
           <template v-else>
             <span class="group-title">{{ section.name }}</span>
-            <span class="group-count">{{ section.todos.length }}</span>
+            <CountBadge
+              class="group-count"
+              :total="groupStatsOf(section.groupId).total"
+              :pending="groupStatsOf(section.groupId).pending"
+              size="sm"
+            />
           </template>
           <div
             v-if="!section.isUngrouped && editingGroupKey !== section.key && (canEdit || canManage)"
@@ -1180,13 +1241,19 @@ watch(projectId, async () => {
 
         <ul class="member-list">
           <li v-for="m in members" :key="m.user_id" class="member-row">
-            <span class="avatar">{{ m.username.slice(0, 1).toUpperCase() }}</span>
+            <UserAvatar
+              :name="m.nickname || m.username"
+              :src="m.avatar_url"
+              :user-id="m.user_id"
+              :size="30"
+              :ring="false"
+            />
             <div class="member-info">
               <div class="member-name">
-                {{ m.username }}
+                {{ m.nickname || m.username }}
                 <span v-if="m.user_id === myUserId" class="self-tag">我</span>
               </div>
-              <div class="member-email">{{ m.email }}</div>
+              <div class="member-email">{{ m.email }} · @{{ m.username }}</div>
             </div>
             <select
               v-if="canEditMember(m)"
@@ -1271,6 +1338,8 @@ watch(projectId, async () => {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  row-gap: 0.4rem;
   margin-bottom: 1rem;
   flex-shrink: 0;
 }
@@ -1284,6 +1353,15 @@ watch(projectId, async () => {
   display: flex;
   align-items: center;
   gap: 0.5rem;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.crumb > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .crumb-link {
   color: #4a90d9;
@@ -1303,11 +1381,79 @@ watch(projectId, async () => {
   margin-bottom: 0.75rem;
   font-size: 0.9rem;
 }
+.header-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  flex: 1 1 auto;
+  min-width: 0;
+  margin-left: 1rem;
+}
+.header-right > .btn-secondary,
+.header-right > .role-chip {
+  flex-shrink: 0;
+}
+.member-stack-slot {
+  display: flex;
+  justify-content: flex-end;
+  flex: 1 1 auto;
+  min-width: 0;
+  /* 头像堆叠最多占这么宽，屏幕越窄配额越小，头像数量随之下调 */
+  max-width: 168px;
+}
+
+@media (max-width: 1024px) {
+  .member-stack-slot {
+    max-width: 132px;
+  }
+}
+
+@media (max-width: 768px) {
+  .member-stack-slot {
+    max-width: 110px;
+  }
+}
+
+@media (max-width: 560px) {
+  .member-stack-slot {
+    max-width: 88px;
+  }
+}
+
+@media (max-width: 420px) {
+  .member-stack-slot {
+    max-width: 66px;
+  }
+}
 .user-info {
   display: flex;
   align-items: center;
   gap: 0.75rem;
   color: #666;
+  flex-shrink: 0;
+}
+.user-me {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  border: 0;
+  background: none;
+  padding: 0.1rem 0.2rem;
+  border-radius: 999px;
+  cursor: pointer;
+  color: #4a5568;
+  font-size: 0.85rem;
+  max-width: 160px;
+}
+.user-me:hover {
+  background: #eef2f7;
+}
+.user-me-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .btn-link {
   background: none;
@@ -1761,12 +1907,8 @@ watch(projectId, async () => {
   font-size: 0.9rem;
 }
 .group-count {
-  font-size: 0.7rem;
-  color: #6b7785;
-  background: #dfe3e8;
-  border-radius: 10px;
-  padding: 0.05rem 0.45rem;
-  font-weight: 600;
+  margin-left: 0.1rem;
+  flex-shrink: 0;
 }
 .group-name-input {
   padding: 0.2rem 0.4rem;
