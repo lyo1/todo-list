@@ -34,9 +34,14 @@ import { authState, clearAuth, fetchUser } from '../stores/auth'
 import { useRouter, useRoute } from 'vue-router'
 import TodoItem from '../components/TodoItem.vue'
 import TodoColorPicker from '../components/TodoColorPicker.vue'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
+import { useConfirm } from '../composables/useConfirm'
 
 const router = useRouter()
 const route = useRoute()
+
+// 卡片式确认弹窗（替代浏览器默认 confirm）
+const { confirmState, askConfirm, answerConfirm } = useConfirm()
 
 // ---- 当前项目上下文 ----
 const projectId = computed(() => {
@@ -282,7 +287,12 @@ async function handleToggle(todo: Todo) {
 
 async function handleDelete(todo: Todo) {
   if (!canDeleteTodo(todo)) return
-  if (!confirm(`确定删除「${todo.title}」吗？`)) return
+  const ok = await askConfirm({
+    title: '删除待办',
+    message: `「${todo.title}」删除后无法恢复。`,
+    confirmText: '删除',
+  })
+  if (!ok) return
   await deleteTodo(todo.id)
   await load(false)
 }
@@ -358,12 +368,13 @@ function cancelEditGroup() {
 
 async function handleDeleteGroup(section: GroupSection) {
   if (section.isUngrouped || !canManage.value) return
-  if (
-    !confirm(
-      `确定删除分组「${section.name}」吗？该分组下的待办将移入「未分组」。`,
-    )
-  )
-    return
+  const ok = await askConfirm({
+    title: '删除分组',
+    message: `确定删除分组「${section.name}」吗？`,
+    detail: '该分组下的待办会移入「未分组」，不会被删除。',
+    confirmText: '删除分组',
+  })
+  if (!ok) return
   await deleteGroup(section.groupId as number)
   await load(false)
 }
@@ -698,7 +709,14 @@ async function changeMemberRole(m: ProjectMember, event: Event) {
 async function removeMember(m: ProjectMember) {
   if (projectId.value === null) return
   const self = m.user_id === myUserId.value
-  if (!confirm(self ? '确定退出该项目吗？' : `确定移除成员「${m.username}」吗？`)) return
+  const ok = await askConfirm({
+    title: self ? '退出项目' : '移除成员',
+    message: self
+      ? `退出「${projectName.value || '该项目'}」后，需要重新被邀请才能继续协作。`
+      : `移除后「${m.username}」将失去本项目的访问权限。`,
+    confirmText: self ? '确认退出' : '移除',
+  })
+  if (!ok) return
   memberBusy.value = true
   memberError.value = ''
   try {
@@ -717,7 +735,14 @@ async function removeMember(m: ProjectMember) {
 
 async function transferOwnership(m: ProjectMember) {
   if (!isOwner.value || projectId.value === null) return
-  if (!confirm(`确定把项目所有权转让给「${m.username}」吗？转让后你会变成管理员。`)) return
+  const ok = await askConfirm({
+    title: '转让项目所有权',
+    message: `确定把项目所有权转让给「${m.username}」吗？`,
+    detail: '转让后你会变成管理员。',
+    confirmText: '确认转让',
+    tone: 'primary',
+  })
+  if (!ok) return
   memberBusy.value = true
   memberError.value = ''
   try {
@@ -1217,6 +1242,18 @@ watch(projectId, async () => {
         </p>
       </div>
     </div>
+
+    <ConfirmDialog
+      :open="confirmState.open"
+      :title="confirmState.title"
+      :message="confirmState.message"
+      :detail="confirmState.detail"
+      :confirm-text="confirmState.confirmText"
+      :cancel-text="confirmState.cancelText"
+      :tone="confirmState.tone"
+      @confirm="answerConfirm(true)"
+      @cancel="answerConfirm(false)"
+    />
   </div>
 </template>
 
