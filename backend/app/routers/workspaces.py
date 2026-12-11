@@ -136,8 +136,10 @@ def update_workspace(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """更新工作区（目前仅支持改名，默认工作区也允许改名）"""
+    """更新工作区（目前仅支持改名）；默认工作区不可编辑"""
     workspace = _get_workspace_or_404(db, workspace_id, current_user.id)
+    if workspace.is_default:
+        raise HTTPException(status_code=400, detail="默认工作区不可重命名")
     if workspace_in.name is not None:
         workspace.name = workspace_in.name
     db.commit()

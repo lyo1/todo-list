@@ -53,10 +53,20 @@ export function getProject(id: number) {
   return client.get<Project>(`/projects/${id}`)
 }
 
+/** 新建项目时可一并邀请参与人员（按用户名或注册邮箱匹配已有用户） */
+export interface ProjectMemberInput {
+  username: string
+  role: Exclude<ProjectRole, 'owner'>
+}
+
 export function createProject(
   name: string,
   workspaceId: number,
-  opts: { description?: string | null; cover?: string | null } = {},
+  opts: {
+    description?: string | null
+    cover?: string | null
+    members?: ProjectMemberInput[]
+  } = {},
 ) {
   return client.post<Project>('/projects/', { name, workspace_id: workspaceId, ...opts })
 }
@@ -79,8 +89,15 @@ export function deleteProject(id: number) {
   return client.delete(`/projects/${id}`)
 }
 
-export function reorderProjects(orderedIds: number[]) {
-  return client.post<Project[]>('/projects/reorder', { ordered_ids: orderedIds })
+/**
+ * 项目拖拽排序：不传 workspaceId 表示在工作区内重排；
+ * 传 workspaceId 表示把这些项目移动到该工作区（跨工作区拖拽），并按数组顺序排列
+ */
+export function reorderProjects(orderedIds: number[], workspaceId?: number) {
+  return client.post<Project[]>('/projects/reorder', {
+    ordered_ids: orderedIds,
+    workspace_id: workspaceId ?? null,
+  })
 }
 
 /** 别人邀请我协作的项目 */

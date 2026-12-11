@@ -99,3 +99,25 @@ def test_default_workspace_can_be_reordered(client, auth_headers):
     assert ordered[1]["is_default"] is True
     # 位置变了，默认标记不变
     assert [w["name"] for w in _workspaces(client, auth_headers)] == ["工作", "默认工作区"]
+
+
+def test_default_workspace_cannot_be_renamed(client, auth_headers):
+    default_ws = client.get("/workspaces/", headers=auth_headers).json()[0]
+    resp = client.patch(
+        f"/workspaces/{default_ws['id']}", json={"name": "想改名"}, headers=auth_headers
+    )
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == "默认工作区不可重命名"
+
+    # 名字没被改掉
+    after = client.get("/workspaces/", headers=auth_headers).json()[0]
+    assert after["name"] == default_ws["name"]
+
+    # 普通工作区照旧可以改名
+    other = client.post("/workspaces/", json={"name": "旧名"}, headers=auth_headers).json()
+    assert (
+        client.patch(
+            f"/workspaces/{other['id']}", json={"name": "新名"}, headers=auth_headers
+        ).json()["name"]
+        == "新名"
+    )

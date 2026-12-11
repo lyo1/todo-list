@@ -353,3 +353,83 @@ class TestOwnershipTransfer:
             == 204
         )
         assert client.get(f"/projects/{project}", headers=quitter).status_code == 404
+
+
+class TestCreateProjectWithMembers:
+    """新建项目时一步把参与人员加进来（首页弹窗用）"""
+
+    def _workspace_id(self, client, headers) -> int:
+        return client.get("/workspaces/", headers=headers).json()[0]["id"]
+
+    def test_create_project_with_members(self, client, owner):
+        register(client, "carol")
+        register(client, "dave")
+        wid = self._workspace_id(client, owner)
+        resp = client.post(
+            "/projects/",
+            json={
+                "name": "带成员的看板",
+                "workspace_id": wid,
+                "members": [
+                    {"username": "carol", "role": "viewer"},
+                    {"username": "dave@example.com", "role": "admin"},
+                ],
+            },
+            headers=owner,
+        )
+        assert resp.status_code == 201, resp.text
+        data = resp.json()
+        assert data["member_count"] == 3
+        assert data["role"] == "owner"
+
+        members = client.get(f"/projects/{data['id']}/members", headers=owner).json()
+        assert {m["username"]: m["role"] for m in members} == {
+            "testuser": "owner",
+            "carol": "viewer",
+            "dave": "admin",
+        }
+
+    def test_create_project_with_unknown_member_creates_nothing(self, client, owner):
+        wid = self._workspace_id(client, owner)
+        before = len(client.get(f"/projects/?workspace_id={wid}", headers=owner).json())
+        resp = client.post(
+            "/projects/",
+            json={
+                "name": "不该建出来",
+                "workspace_id": wid,
+                "members": [{"username": "nobody", "role": "editor"}],
+            },
+            headers=owner,
+        )
+        assert resp.status_code == 404
+        assert "nobody" in resp.json()["detail"]
+        after = len(client.get(f"/projects/?workspace_id={wid}", headers=owner).json())
+        assert after == before
+
+    def test_create_project_with_self_or_duplicate_member(self, client, owner):
+        register(client, "erin")
+        wid = self._workspace_id(client, owner)
+        resp = client.post(
+            "/projects/",
+            json={
+                "name": "重复邀请",
+                "workspace_id": wid,
+                "members": [
+                    {"username": "erin", "role": "editor"},
+                    {"username": "erin@example.com", "role": "viewer"},
+                ],
+            },
+            headers=owner,
+        )
+        assert resp.status_code == 400
+
+        resp = client.post(
+            "/projects/",
+            json={
+                "name": "邀请自己",
+                "workspace_id": wid,
+                "members": [{"username": "testuser", "role": "editor"}],
+            },
+            headers=owner,
+        )
+        assert resp.status_code == 400

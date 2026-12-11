@@ -125,6 +125,55 @@ class TestProjectReorder:
         assert resp.status_code == 200
         assert [p["id"] for p in resp.json()] == new_order
 
+    def test_move_project_to_another_workspace(self, client, auth_headers):
+        """跨工作区拖拽：带上目标 workspace_id，换归属并按列表顺序排列"""
+        ws_a = client.post("/workspaces/", json={"name": "A"}, headers=auth_headers).json()["id"]
+        ws_b = client.post("/workspaces/", json={"name": "B"}, headers=auth_headers).json()["id"]
+        a1 = client.post("/projects/", json={"name": "A1", "workspace_id": ws_a}, headers=auth_headers).json()
+        a2 = client.post("/projects/", json={"name": "A2", "workspace_id": ws_a}, headers=auth_headers).json()
+        b1 = client.post("/projects/", json={"name": "B1", "workspace_id": ws_b}, headers=auth_headers).json()
+
+        resp = client.post(
+            "/projects/reorder",
+            json={"ordered_ids": [b1["id"], a2["id"]], "workspace_id": ws_b},
+            headers=auth_headers,
+        )
+        assert resp.status_code == 200
+        assert [(p["name"], p["workspace_id"]) for p in resp.json()] == [("B1", ws_b), ("A2", ws_b)]
+
+        # 源工作区只剩没被拖走的项目，被拖走的项目归属已变
+        left = client.get(f"/projects/?workspace_id={ws_a}", headers=auth_headers).json()
+        assert [p["id"] for p in left] == [a1["id"]]
+        moved = client.get(f"/projects/{a2['id']}", headers=auth_headers).json()
+        assert moved["workspace_id"] == ws_b
+
+        # 拖到别人（不存在）的工作区要被拒绝
+        resp = client.post(
+            "/projects/reorder",
+            json={"ordered_ids": [a1["id"]], "workspace_id": 9999},
+            headers=auth_headers,
+        )
+        assert resp.status_code == 404
+
+    def test_move_project_to_other_users_workspace_forbidden(self, client, auth_headers):
+        wid = client.post("/workspaces/", json={"name": "W"}, headers=auth_headers).json()["id"]
+        pid = client.post("/projects/", json={"name": "P", "workspace_id": wid}, headers=auth_headers).json()["id"]
+        client.post("/auth/register", json={
+            "username": "other2", "email": "other2@example.com", "password": "password123",
+        })
+        other_token = client.post("/auth/login", data={
+            "username": "other2", "password": "password123",
+        }).json()["access_token"]
+        other_headers = {"Authorization": f"Bearer {other_token}"}
+        other_ws = client.post("/workspaces/", json={"name": "别人的"}, headers=other_headers).json()["id"]
+
+        resp = client.post(
+            "/projects/reorder",
+            json={"ordered_ids": [pid], "workspace_id": other_ws},
+            headers=auth_headers,
+        )
+        assert resp.status_code == 404
+
 
 class TestUpload:
     def test_upload_requires_auth(self, client):
