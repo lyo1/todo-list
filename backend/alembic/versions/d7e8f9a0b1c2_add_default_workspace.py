@@ -38,7 +38,7 @@ def upgrade() -> None:
     op.execute(
         """
         UPDATE workspaces
-        SET is_default = 1
+        SET is_default = TRUE
         WHERE id IN (
             SELECT id FROM (
                 SELECT
