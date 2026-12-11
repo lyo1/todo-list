@@ -1,12 +1,13 @@
 """
 Todo 路由 - CRUD 操作
-教程要点:
+
+要点:
   - 完整的 CRUD (创建/读取/更新/删除)
   - Query 参数实现分页和过滤
-  - 依赖注入获取当前用户，实现数据隔离
-  - HTTP 状态码的正确使用
-
-作用域: 待办归属于项目（project 作用域），通过项目校验归属当前用户
+  - 权限由项目角色决定：
+      查看：任意角色；新建/编辑/拖拽排序：editor+；
+      删除：editor 只能删自己创建的，admin 及以上可删任意
+  - 待办归属于项目（project 作用域），所有协作者共享同一块看板
 """
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -15,11 +16,22 @@ from sqlalchemy.orm import Session
 
 from app.auth import get_current_user
 from app.database import get_db
-from app.deps import get_project_for_user
+from app.deps import get_project_access, get_todo_access, require_project_role
 from app.models import Group, Todo, User
+from app.permissions import ROLE_EDITOR, can_delete_todo, can_edit
 from app.schemas import TodoCreate, TodoReorder, TodoResponse, TodoUpdate
 
 router = APIRouter(prefix="/todos", tags=["待办事项"])
+
+
+def _validate_group(db: Session, group_id: int, project_id: int) -> None:
+    group = (
+        db.query(Group)
+        .filter(Group.id == group_id, Group.project_id == project_id)
+        .first()
+    )
+    if not group:
+        raise HTTPException(status_code=400, detail="分组不存在或不属于该项目")
 
 
 @router.post("/", response_model=TodoResponse, status_code=status.HTTP_201_CREATED)
@@ -28,21 +40,11 @@ def create_todo(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """创建一条待办事项 - 自动追加到目标分组末尾"""
-    get_project_for_user(db, todo_in.project_id, current_user.id)
+    """创建一条待办事项 - 自动追加到目标分组末尾（editor 及以上）"""
+    require_project_role(db, todo_in.project_id, current_user.id, ROLE_EDITOR)
     group_id = todo_in.group_id
     if group_id is not None:
-        group = (
-            db.query(Group)
-            .filter(
-                Group.id == group_id,
-                Group.project_id == todo_in.project_id,
-                Group.owner_id == current_user.id,
-            )
-            .first()
-        )
-        if not group:
-            raise HTTPException(status_code=400, detail="分组不存在或不属于该项目")
+        _validate_group(db, group_id, todo_in.project_id)
 
     order_query = db.query(func.max(Todo.sort_order)).filter(Todo.project_id == todo_in.project_id)
     if group_id is None:
@@ -69,8 +71,8 @@ def list_todos(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """获取指定项目下的待办列表，支持过滤和分页"""
-    get_project_for_user(db, project_id, current_user.id)
+    """获取指定项目下的待办列表（含所有协作者创建的），支持过滤和分页"""
+    get_project_access(db, project_id, current_user.id)
     query = db.query(Todo).filter(Todo.project_id == project_id)
     if completed is not None:
         query = query.filter(Todo.completed == completed)
@@ -90,8 +92,8 @@ def reorder_todos(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """在指定项目的指定分组内按给定 id 顺序重排待办（分组内拖拽排序写回）"""
-    get_project_for_user(db, body.project_id, current_user.id)
+    """在指定项目的指定分组内按给定 id 顺序重排待办（editor 及以上）"""
+    require_project_role(db, body.project_id, current_user.id, ROLE_EDITOR)
     ordered_ids = body.ordered_ids
     group_id = body.group_id
     if len(ordered_ids) != len(set(ordered_ids)):
@@ -128,10 +130,8 @@ def get_todo(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """根据 ID 获取单条待办"""
-    todo = db.query(Todo).filter(Todo.id == todo_id, Todo.owner_id == current_user.id).first()
-    if not todo:
-        raise HTTPException(status_code=404, detail="待办事项不存在")
+    """根据 ID 获取单条待办（项目成员均可查看）"""
+    todo, _ = get_todo_access(db, todo_id, current_user.id)
     return todo
 
 
@@ -142,25 +142,15 @@ def update_todo(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """更新待办事项（部分更新）；变更 group_id 时会移到目标分组末尾"""
-    todo = db.query(Todo).filter(Todo.id == todo_id, Todo.owner_id == current_user.id).first()
-    if not todo:
-        raise HTTPException(status_code=404, detail="待办事项不存在")
+    """更新待办事项（部分更新，editor 及以上）；变更 group_id 时会移到目标分组末尾"""
+    todo, role = get_todo_access(db, todo_id, current_user.id)
+    if not can_edit(role):
+        raise HTTPException(status_code=403, detail="权限不足：只读成员不能修改待办")
 
     data = todo_in.model_dump(exclude_unset=True)
 
     if data.get("group_id") is not None:
-        group = (
-            db.query(Group)
-            .filter(
-                Group.id == data["group_id"],
-                Group.project_id == todo.project_id,
-                Group.owner_id == current_user.id,
-            )
-            .first()
-        )
-        if not group:
-            raise HTTPException(status_code=400, detail="分组不存在或不属于该项目")
+        _validate_group(db, data["group_id"], todo.project_id)
 
     max_order = None
     if "group_id" in data:
@@ -192,9 +182,12 @@ def delete_todo(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """删除一条待办事项"""
-    todo = db.query(Todo).filter(Todo.id == todo_id, Todo.owner_id == current_user.id).first()
-    if not todo:
-        raise HTTPException(status_code=404, detail="待办事项不存在")
+    """删除一条待办事项：editor 只能删自己创建的，admin 及以上可删任意"""
+    todo, role = get_todo_access(db, todo_id, current_user.id)
+    if not can_delete_todo(role, todo.owner_id, current_user.id):
+        raise HTTPException(
+            status_code=403,
+            detail="权限不足：读写成员只能删除自己创建的待办",
+        )
     db.delete(todo)
     db.commit()

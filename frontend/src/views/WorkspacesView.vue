@@ -10,11 +10,14 @@ import {
 } from '../api/workspaces'
 import {
   listProjects,
+  listSharedProjects,
   createProject,
   updateProject,
   deleteProject,
   uploadCover,
+  ROLE_LABELS,
   type Project,
+  type ProjectRole,
 } from '../api/projects'
 import { withBase } from '../api/client'
 import { authState, clearAuth, fetchUser } from '../stores/auth'
@@ -23,6 +26,8 @@ const router = useRouter()
 
 // ---- 数据 ----
 const workspaces = ref<Workspace[]>([])
+// 别人邀请我协作的项目
+const sharedProjects = ref<Project[]>([])
 const projectsMap = reactive<Record<number, Project[]>>({})
 const loadedWs = ref<Set<number>>(new Set())
 const expandedWs = ref<Set<number>>(new Set())
@@ -54,6 +59,10 @@ function coverUrl(p: Project): string {
   return p.cover ? withBase(p.cover) : '/default-cover.svg'
 }
 
+function roleText(role: ProjectRole | null): string {
+  return role ? ROLE_LABELS[role] : ''
+}
+
 function isExpanded(wsId: number) {
   return expandedWs.value.has(wsId)
 }
@@ -61,6 +70,11 @@ function isExpanded(wsId: number) {
 async function loadWorkspaces() {
   const { data } = await listWorkspaces()
   workspaces.value = data
+}
+
+async function loadSharedProjects() {
+  const { data } = await listSharedProjects()
+  sharedProjects.value = data
 }
 
 async function loadProjects(wsId: number) {
@@ -241,7 +255,7 @@ function onGlobalKeydown(e: KeyboardEvent) {
 
 onMounted(async () => {
   await fetchUser()
-  await loadWorkspaces()
+  await Promise.all([loadWorkspaces(), loadSharedProjects()])
   // 默认展开所有工作区，并预先加载其下项目
   for (const ws of workspaces.value) {
     expandedWs.value.add(ws.id)
@@ -266,7 +280,7 @@ onBeforeUnmount(() => {
     </header>
 
     <div class="toolbar">
-      <span class="hint">选择或创建一个工作区，在其下管理项目；点击项目进入待办看板。</span>
+      <span class="hint">选择或创建一个工作区，在其下管理项目；点击项目进入待办看板，可在项目内邀请成员协作。</span>
       <button class="btn-primary" @click="showAddWs = !showAddWs">
         {{ showAddWs ? '取消' : '+ 新建工作区' }}
       </button>
@@ -285,7 +299,34 @@ onBeforeUnmount(() => {
       </button>
     </div>
 
-    <div v-if="workspaces.length === 0" class="empty">
+    <section v-if="sharedProjects.length" class="shared-section">
+      <h2 class="section-title">
+        共享给我的项目
+        <span class="section-hint">别人邀请你协作，权限由对方分配</span>
+      </h2>
+      <div class="project-grid">
+        <div
+          v-for="p in sharedProjects"
+          :key="p.id"
+          class="project-card shared-card"
+          @click="openProject(p)"
+        >
+          <div class="project-card-cover">
+            <img :src="coverUrl(p)" :alt="p.name" />
+          </div>
+          <div class="project-card-title" :title="p.name">{{ p.name }}</div>
+          <div v-if="p.description" class="project-card-desc" :title="p.description">
+            {{ p.description }}
+          </div>
+          <div class="project-card-footer">
+            <span class="role-tag" :class="`role-${p.role}`">{{ roleText(p.role) }}</span>
+            <button class="btn-link enter-link" @click.stop="openProject(p)">进入 →</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <div v-if="workspaces.length === 0 && !sharedProjects.length" class="empty">
       还没有工作区，点击右上角「新建工作区」开始吧。
     </div>
 
@@ -354,6 +395,9 @@ onBeforeUnmount(() => {
                 </div>
                 <div class="project-card-footer">
                   <button class="btn-link enter-link" @click.stop="openProject(p)">进入 →</button>
+                  <span v-if="p.member_count > 1" class="member-count" :title="`${p.member_count} 人协作`">
+                    {{ p.member_count }} 人
+                  </span>
                   <div class="project-card-actions" @click.stop>
                     <button class="btn-icon" title="重命名" @click="startEditProject(p)">&#9998;</button>
                     <button class="btn-icon btn-danger" title="删除" @click="handleDeleteProject(p)">&#10005;</button>
@@ -742,6 +786,59 @@ onBeforeUnmount(() => {
 .btn-link:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/* ---- 共享项目 ---- */
+.shared-section {
+  margin-bottom: 1rem;
+}
+.section-title {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  margin: 0 0 0.6rem;
+  font-size: 0.95rem;
+  color: #2c3e50;
+}
+.section-hint {
+  font-size: 0.75rem;
+  font-weight: 400;
+  color: #9aa4b2;
+}
+.shared-card {
+  background: #fcfdff;
+  border-style: solid;
+  border-color: #dbe7f5;
+}
+.role-tag {
+  font-size: 0.7rem;
+  padding: 0.1rem 0.45rem;
+  border-radius: 10px;
+  background: #eef2f7;
+  color: #5b6774;
+  white-space: nowrap;
+}
+.role-tag.role-owner {
+  background: #e8f0fe;
+  color: #2f6fbf;
+}
+.role-tag.role-admin {
+  background: #fdf0e6;
+  color: #b06a2b;
+}
+.role-tag.role-editor {
+  background: #eaf6ee;
+  color: #3d8455;
+}
+.role-tag.role-viewer {
+  background: #f1f2f4;
+  color: #6b7785;
+}
+.member-count {
+  font-size: 0.72rem;
+  color: #8a94a1;
+  margin-left: auto;
+  margin-right: 0.4rem;
 }
 
 /* ---- 创建项目弹窗 ---- */

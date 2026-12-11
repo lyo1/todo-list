@@ -1,5 +1,22 @@
 import client from './client'
 
+/** 项目内的协作角色，权限从低到高 */
+export type ProjectRole = 'viewer' | 'editor' | 'admin' | 'owner'
+
+export const ROLE_LABELS: Record<ProjectRole, string> = {
+  viewer: '只读',
+  editor: '读写',
+  admin: '管理员',
+  owner: '所有者',
+}
+
+export const ROLE_DESCRIPTIONS: Record<ProjectRole, string> = {
+  viewer: '只能查看项目内容',
+  editor: '可新建和编辑待办，只能删除自己创建的待办',
+  admin: '可管理成员、删除任意待办和分组、编辑项目信息',
+  owner: '全部权限，可删除项目、转让所有权',
+}
+
 export interface Project {
   id: number
   name: string
@@ -8,6 +25,19 @@ export interface Project {
   sort_order: number
   created_at: string
   workspace_id: number
+  owner_id: number | null
+  /** 当前登录用户在该项目中的角色 */
+  role: ProjectRole | null
+  member_count: number
+}
+
+export interface ProjectMember {
+  user_id: number
+  username: string
+  email: string
+  role: ProjectRole
+  joined_at: string
+  is_owner: boolean
 }
 
 export interface UploadResult {
@@ -51,4 +81,37 @@ export function deleteProject(id: number) {
 
 export function reorderProjects(orderedIds: number[]) {
   return client.post<Project[]>('/projects/reorder', { ordered_ids: orderedIds })
+}
+
+/** 别人邀请我协作的项目 */
+export function listSharedProjects() {
+  return client.get<Project[]>('/projects/shared')
+}
+
+export function listProjectMembers(projectId: number) {
+  return client.get<ProjectMember[]>(`/projects/${projectId}/members`)
+}
+
+export function addProjectMember(
+  projectId: number,
+  username: string,
+  role: Exclude<ProjectRole, 'owner'>,
+) {
+  return client.post<ProjectMember>(`/projects/${projectId}/members`, { username, role })
+}
+
+export function updateProjectMemberRole(
+  projectId: number,
+  userId: number,
+  role: Exclude<ProjectRole, 'owner'>,
+) {
+  return client.patch<ProjectMember>(`/projects/${projectId}/members/${userId}`, { role })
+}
+
+export function removeProjectMember(projectId: number, userId: number) {
+  return client.delete(`/projects/${projectId}/members/${userId}`)
+}
+
+export function transferProject(projectId: number, userId: number) {
+  return client.post<ProjectMember[]>(`/projects/${projectId}/transfer`, { user_id: userId })
 }

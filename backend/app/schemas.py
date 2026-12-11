@@ -59,7 +59,10 @@ class ProjectUpdate(BaseModel):
 
 
 class ProjectResponse(BaseModel):
-    """项目响应模型"""
+    """项目响应模型
+
+    role / member_count 由接口按当前登录用户计算后填充，便于前端直接做权限控制。
+    """
     model_config = ConfigDict(from_attributes=True)
 
     id: int
@@ -69,11 +72,52 @@ class ProjectResponse(BaseModel):
     sort_order: int
     created_at: datetime
     workspace_id: int
+    owner_id: int | None = None
+    # 当前用户在该项目中的角色：viewer / editor / admin / owner
+    role: str | None = None
+    member_count: int = 0
 
 
 class ProjectReorder(BaseModel):
     """项目拖拽排序的请求体（在指定工作区内重排）"""
     ordered_ids: list[int] = Field(min_length=1, description="重排后的项目 id 列表，按先后顺序排列")
+
+
+# ---- 项目成员（协作）模式 ----
+
+class ProjectMemberAdd(BaseModel):
+    """邀请成员：按用户名或邮箱查找已有用户，直接加入项目"""
+    username: str = Field(
+        min_length=1, max_length=100, description="对方用户名或注册邮箱", examples=["zhangsan"]
+    )
+    role: str = Field(
+        default="editor",
+        pattern=r"^(viewer|editor|admin)$",
+        description="初始角色：viewer 只读 / editor 读写 / admin 管理员（所有者只能通过转让获得）",
+    )
+
+
+class ProjectMemberUpdate(BaseModel):
+    """调整成员角色"""
+    role: str = Field(
+        pattern=r"^(viewer|editor|admin)$",
+        description="新角色：viewer / editor / admin",
+    )
+
+
+class ProjectMemberResponse(BaseModel):
+    """项目成员响应模型"""
+    user_id: int
+    username: str
+    email: str
+    role: str
+    joined_at: datetime
+    is_owner: bool = False
+
+
+class ProjectTransfer(BaseModel):
+    """转让项目所有权"""
+    user_id: int = Field(description="接收所有权的成员 user_id")
 
 
 # ---- Group 模式 ----
