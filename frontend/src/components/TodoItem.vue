@@ -2,9 +2,16 @@
 import { computed } from 'vue'
 import type { Todo } from '../api/todos'
 
-const props = defineProps<{
-  todo: Todo
-}>()
+const props = withDefaults(
+  defineProps<{
+    todo: Todo
+    /** 能否编辑/勾选（editor 及以上） */
+    canEdit?: boolean
+    /** 能否删除（editor 只能删自己的，admin+ 可删任意） */
+    canDelete?: boolean
+  }>(),
+  { canEdit: true, canDelete: true },
+)
 
 const emit = defineEmits<{
   toggle: [todo: Todo]
@@ -32,6 +39,7 @@ const cardStyle = computed(() => {
     <input
       type="checkbox"
       :checked="todo.completed"
+      :disabled="!canEdit"
       :aria-label="`标记「${todo.title}」为${todo.completed ? '未完成' : '已完成'}`"
       @change="emit('toggle', todo)"
     />
@@ -47,9 +55,11 @@ const cardStyle = computed(() => {
       </div>
       <p v-if="todo.description" class="todo-desc">{{ todo.description }}</p>
     </div>
-    <div class="todo-actions">
-      <button class="btn-icon" title="编辑" @click="emit('edit', todo)">&#9998;</button>
-      <button class="btn-icon btn-danger" title="删除" @click="emit('delete', todo)">&#10005;</button>
+    <div v-if="canEdit || canDelete" class="todo-actions">
+      <button v-if="canEdit" class="btn-icon" title="编辑" @click="emit('edit', todo)">&#9998;</button>
+      <button v-if="canDelete" class="btn-icon btn-danger" title="删除" @click="emit('delete', todo)">
+        &#10005;
+      </button>
     </div>
   </li>
 </template>
@@ -77,6 +87,10 @@ const cardStyle = computed(() => {
   height: 18px;
   cursor: pointer;
   flex-shrink: 0;
+}
+.todo-item input[type='checkbox']:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 .todo-content {
   flex: 1;

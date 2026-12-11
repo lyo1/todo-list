@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount, computed, watch, nextTick } from 'vue'
+import { ref, reactive, onMounted, onBeforeUnmount, computed, watch, nextTick } from 'vue'
 import {
   listTodos,
   createTodo,
@@ -18,7 +18,18 @@ import {
   reorderGroups,
   type Group,
 } from '../api/groups'
-import { getProject } from '../api/projects'
+import {
+  getProject,
+  updateProject,
+  listProjectMembers,
+  addProjectMember,
+  updateProjectMemberRole,
+  removeProjectMember,
+  transferProject,
+  ROLE_LABELS,
+  type ProjectMember,
+  type ProjectRole,
+} from '../api/projects'
 import { authState, clearAuth, fetchUser } from '../stores/auth'
 import { useRouter, useRoute } from 'vue-router'
 import TodoItem from '../components/TodoItem.vue'
@@ -34,7 +45,47 @@ const projectId = computed(() => {
   return Number.isInteger(n) && n > 0 ? n : null
 })
 const projectName = ref('')
+const projectDescription = ref<string | null>(null)
 const projectError = ref(false)
+
+// ---- 协作与权限 ----
+const projectRole = ref<ProjectRole | null>(null)
+const memberCount = ref(0)
+const members = ref<ProjectMember[]>([])
+const showMembers = ref(false)
+const memberError = ref('')
+const addingMember = ref(false)
+const memberBusy = ref(false)
+const addMemberForm = reactive({
+  username: '',
+  role: 'editor' as Exclude<ProjectRole, 'owner'>,
+})
+
+const myUserId = computed(() => authState.user?.id ?? null)
+/** 能编辑内容：读写 / 管理员 / 所有者 */
+const canEdit = computed(
+  () => projectRole.value === 'editor' || projectRole.value === 'admin' || projectRole.value === 'owner',
+)
+/** 能管理成员与删除他人内容：管理员 / 所有者 */
+const canManage = computed(
+  () => projectRole.value === 'admin' || projectRole.value === 'owner',
+)
+const isOwner = computed(() => projectRole.value === 'owner')
+
+/** 管理员可授予/修改任意角色；管理员只能调整只读与读写 */
+const assignableRoles = computed<Exclude<ProjectRole, 'owner'>[]>(() =>
+  isOwner.value ? ['viewer', 'editor', 'admin'] : ['viewer', 'editor'],
+)
+
+function roleText(role: ProjectRole | null): string {
+  return role ? ROLE_LABELS[role] : ''
+}
+
+/** editor 只能删自己创建的待办，admin 及以上可删任意 */
+function canDeleteTodo(todo: Todo): boolean {
+  if (canManage.value) return true
+  return canEdit.value && todo.owner_id === myUserId.value
+}
 
 // ---- 数据 ----
 const todos = ref<Todo[]>([])
@@ -92,7 +143,7 @@ const stats = computed(() => {
 
 // 仅在未筛选时允许待办拖拽排序，避免只重排可见子集而打乱被隐藏项的顺序
 const canReorder = computed(
-  () => filterCompleted.value === 'all' && filterPriority.value === 'all',
+  () => canEdit.value && filterCompleted.value === 'all' && filterPriority.value === 'all',
 )
 
 // 应用筛选后的待办
@@ -149,6 +200,9 @@ async function loadProject() {
   try {
     const { data } = await getProject(projectId.value)
     projectName.value = data.name
+    projectDescription.value = data.description
+    projectRole.value = data.role
+    memberCount.value = data.member_count
     projectError.value = false
   } catch {
     projectError.value = true
@@ -196,6 +250,7 @@ function closeAddModal() {
 }
 
 async function handleAdd() {
+  if (!canEdit.value) return
   if (!newTitle.value.trim()) return
   adding.value = true
   try {
@@ -220,17 +275,20 @@ async function handleAdd() {
 }
 
 async function handleToggle(todo: Todo) {
+  if (!canEdit.value) return
   await updateTodo(todo.id, { completed: !todo.completed })
   await load(false)
 }
 
 async function handleDelete(todo: Todo) {
+  if (!canDeleteTodo(todo)) return
   if (!confirm(`确定删除「${todo.title}」吗？`)) return
   await deleteTodo(todo.id)
   await load(false)
 }
 
 function startEdit(todo: Todo) {
+  if (!canEdit.value) return
   editingTodo.value = todo
   editTitle.value = todo.title
   editDescription.value = todo.description || ''
@@ -258,6 +316,7 @@ function cancelEdit() {
 
 // ---- 分组管理 ----
 async function handleAddGroup() {
+  if (!canEdit.value) return
   const name = newGroupName.value.trim()
   if (!name) return
   addingGroup.value = true
@@ -272,7 +331,7 @@ async function handleAddGroup() {
 }
 
 function startEditGroup(section: GroupSection) {
-  if (section.isUngrouped) return
+  if (section.isUngrouped || !canEdit.value) return
   editingGroupKey.value = section.key
   editingGroupName.value = section.name
 }
@@ -298,7 +357,7 @@ function cancelEditGroup() {
 }
 
 async function handleDeleteGroup(section: GroupSection) {
-  if (section.isUngrouped) return
+  if (section.isUngrouped || !canManage.value) return
   if (
     !confirm(
       `确定删除分组「${section.name}」吗？该分组下的待办将移入「未分组」。`,
@@ -462,6 +521,10 @@ function clearGroupDragState() {
 }
 
 function onGroupDragStart(group: Group, e: DragEvent) {
+  if (!canEdit.value) {
+    e.preventDefault()
+    return
+  }
   dragGroupId.value = group.id
   if (e.dataTransfer) {
     e.dataTransfer.effectAllowed = 'move'
@@ -518,11 +581,164 @@ async function persistGroupOrder(list: Group[]) {
   }
 }
 
+// ---- 项目设置（管理员及以上） ----
+const showSettings = ref(false)
+const savingSettings = ref(false)
+const settingsError = ref('')
+const settingsName = ref('')
+const settingsDescription = ref('')
+
+function openSettings() {
+  if (!canManage.value) return
+  settingsName.value = projectName.value
+  settingsDescription.value = projectDescription.value ?? ''
+  settingsError.value = ''
+  showSettings.value = true
+}
+
+function closeSettings() {
+  if (savingSettings.value) return
+  showSettings.value = false
+}
+
+async function saveSettings() {
+  const name = settingsName.value.trim()
+  if (!name || projectId.value === null || !canManage.value) return
+  savingSettings.value = true
+  settingsError.value = ''
+  try {
+    const { data } = await updateProject(projectId.value, name, {
+      description: settingsDescription.value.trim() || null,
+    })
+    projectName.value = data.name
+    projectDescription.value = data.description
+    showSettings.value = false
+  } catch (err) {
+    settingsError.value = apiError(err, '保存失败，请稍后再试')
+  } finally {
+    savingSettings.value = false
+  }
+}
+
+// ---- 成员管理 ----
+function apiError(err: unknown, fallback: string): string {
+  const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+  return typeof detail === 'string' && detail ? detail : fallback
+}
+
+async function loadMembers() {
+  if (projectId.value === null) return
+  const { data } = await listProjectMembers(projectId.value)
+  members.value = data
+  memberCount.value = data.length
+}
+
+async function openMembers() {
+  memberError.value = ''
+  addMemberForm.username = ''
+  addMemberForm.role = 'editor'
+  showMembers.value = true
+  try {
+    await loadMembers()
+  } catch (err) {
+    memberError.value = apiError(err, '成员列表加载失败')
+  }
+}
+
+function closeMembers() {
+  if (memberBusy.value || addingMember.value) return
+  showMembers.value = false
+}
+
+function canEditMember(m: ProjectMember): boolean {
+  if (!canManage.value || m.role === 'owner' || m.is_owner) return false
+  if (isOwner.value) return true
+  return m.role !== 'admin'
+}
+
+function canRemoveMember(m: ProjectMember): boolean {
+  if (m.user_id === myUserId.value) return m.role !== 'owner'
+  if (!canManage.value || m.role === 'owner' || m.is_owner) return false
+  if (isOwner.value) return true
+  return m.role !== 'admin'
+}
+
+async function submitAddMember() {
+  const username = addMemberForm.username.trim()
+  if (!username || !canManage.value || projectId.value === null) return
+  addingMember.value = true
+  memberError.value = ''
+  try {
+    await addProjectMember(projectId.value, username, addMemberForm.role)
+    addMemberForm.username = ''
+    await loadMembers()
+  } catch (err) {
+    memberError.value = apiError(err, '邀请失败，请稍后再试')
+  } finally {
+    addingMember.value = false
+  }
+}
+
+async function changeMemberRole(m: ProjectMember, event: Event) {
+  const role = (event.target as HTMLSelectElement).value as Exclude<ProjectRole, 'owner'>
+  if (projectId.value === null || role === m.role) return
+  memberBusy.value = true
+  memberError.value = ''
+  try {
+    await updateProjectMemberRole(projectId.value, m.user_id, role)
+    await loadMembers()
+  } catch (err) {
+    memberError.value = apiError(err, '修改角色失败')
+    await loadMembers()
+  } finally {
+    memberBusy.value = false
+  }
+}
+
+async function removeMember(m: ProjectMember) {
+  if (projectId.value === null) return
+  const self = m.user_id === myUserId.value
+  if (!confirm(self ? '确定退出该项目吗？' : `确定移除成员「${m.username}」吗？`)) return
+  memberBusy.value = true
+  memberError.value = ''
+  try {
+    await removeProjectMember(projectId.value, m.user_id)
+    if (self) {
+      router.push('/')
+      return
+    }
+    await loadMembers()
+  } catch (err) {
+    memberError.value = apiError(err, self ? '退出失败' : '移除失败')
+  } finally {
+    memberBusy.value = false
+  }
+}
+
+async function transferOwnership(m: ProjectMember) {
+  if (!isOwner.value || projectId.value === null) return
+  if (!confirm(`确定把项目所有权转让给「${m.username}」吗？转让后你会变成管理员。`)) return
+  memberBusy.value = true
+  memberError.value = ''
+  try {
+    const { data } = await transferProject(projectId.value, m.user_id)
+    members.value = data
+    memberCount.value = data.length
+    projectRole.value = data.find((x) => x.user_id === myUserId.value)?.role ?? 'admin'
+  } catch (err) {
+    memberError.value = apiError(err, '转让失败')
+  } finally {
+    memberBusy.value = false
+  }
+}
+
 // ESC 关闭弹窗
 function handleKeydown(e: KeyboardEvent) {
   if (e.key !== 'Escape') return
   if (showAddModal.value) closeAddModal()
   if (editingTodo.value) cancelEdit()
+  if (showMembers.value) closeMembers()
+  if (showSettings.value) closeSettings()
 }
 
 function handleLogout() {
@@ -542,6 +758,9 @@ onBeforeUnmount(() => {
 })
 
 watch(projectId, async () => {
+  projectRole.value = null
+  memberCount.value = 0
+  members.value = []
   await loadProject()
   groups.value = []
   todos.value = []
@@ -557,11 +776,29 @@ watch(projectId, async () => {
         <span class="crumb-sep">/</span>
         <span>{{ projectName || '加载中...' }}</span>
       </h1>
-      <div class="user-info">
-        <span v-if="authState.user">{{ authState.user.username }}</span>
-        <button class="btn-link" @click="handleLogout">退出</button>
+      <div class="header-right">
+        <button v-if="canManage" class="btn-secondary settings-btn" @click="openSettings">
+          项目设置
+        </button>
+        <button
+          v-if="projectRole"
+          class="role-chip"
+          :class="`role-${projectRole}`"
+          title="查看成员与权限"
+          @click="openMembers"
+        >
+          {{ roleText(projectRole) }} · {{ memberCount }} 人
+        </button>
+        <div class="user-info">
+          <span v-if="authState.user">{{ authState.user.username }}</span>
+          <button class="btn-link" @click="handleLogout">退出</button>
+        </div>
       </div>
     </header>
+
+    <div v-if="!projectError && projectRole === 'viewer'" class="readonly-banner">
+      你以只读身份参与本项目，可以查看全部内容，但不能修改。
+    </div>
 
     <div v-if="projectError" class="project-error">
       项目不存在或无权访问。<router-link to="/" class="btn-link">返回工作区列表</router-link>
@@ -715,7 +952,7 @@ watch(projectId, async () => {
     </div>
 
     <!-- 分组管理 -->
-    <div class="groups-bar">
+    <div v-if="canEdit" class="groups-bar">
       <button class="btn-secondary" @click="showAddGroup = !showAddGroup">
         {{ showAddGroup ? '取消' : '+ 新建分组' }}
       </button>
@@ -738,9 +975,11 @@ watch(projectId, async () => {
     <template v-else>
       <p class="drag-hint">
         {{
-          canReorder
-            ? '提示：拖动列表项可调整顺序或移入其他分组；拖动分组标题可排序分组'
-            : '调整顺序前请先清除筛选条件'
+          !canEdit
+            ? '只读成员不能调整顺序或修改内容'
+            : canReorder
+              ? '提示：拖动列表项可调整顺序或移入其他分组；拖动分组标题可排序分组'
+              : '调整顺序前请先清除筛选条件'
         }}
       </p>
 
@@ -760,7 +999,7 @@ watch(projectId, async () => {
             'group-drag-over-after':
               dragOverGroupId === section.groupId && dragOverGroupPos === 'after',
           }"
-          :draggable="!section.isUngrouped"
+          :draggable="!section.isUngrouped && canEdit"
           @dragstart="section.isUngrouped ? null : onGroupDragStart(groups.find((g) => g.id === section.groupId)!, $event)"
           @dragover="section.isUngrouped ? null : onGroupDragOver(groups.find((g) => g.id === section.groupId)!, $event)"
           @drop="section.isUngrouped ? null : onGroupDrop(groups.find((g) => g.id === section.groupId)!, $event)"
@@ -784,9 +1023,21 @@ watch(projectId, async () => {
             <span class="group-title">{{ section.name }}</span>
             <span class="group-count">{{ section.todos.length }}</span>
           </template>
-          <div v-if="!section.isUngrouped && editingGroupKey !== section.key" class="group-actions">
-            <button class="btn-icon" title="重命名" @click="startEditGroup(section)">&#9998;</button>
-            <button class="btn-icon btn-danger" title="删除分组" @click="handleDeleteGroup(section)">&#10005;</button>
+          <div
+            v-if="!section.isUngrouped && editingGroupKey !== section.key && (canEdit || canManage)"
+            class="group-actions"
+          >
+            <button v-if="canEdit" class="btn-icon" title="重命名" @click="startEditGroup(section)">
+              &#9998;
+            </button>
+            <button
+              v-if="canManage"
+              class="btn-icon btn-danger"
+              title="删除分组"
+              @click="handleDeleteGroup(section)"
+            >
+              &#10005;
+            </button>
           </div>
         </div>
 
@@ -800,6 +1051,8 @@ watch(projectId, async () => {
             v-for="todo in section.todos"
             :key="todo.id"
             :todo="todo"
+            :can-edit="canEdit"
+            :can-delete="canDeleteTodo(todo)"
             :draggable="canReorder"
             :class="[
               'todo-row',
@@ -818,9 +1071,10 @@ watch(projectId, async () => {
             @delete="handleDelete"
           />
           <li v-if="section.todos.length === 0" class="empty-group">
-            拖拽待办到此处，或点击下方添加
+            {{ canEdit ? '拖拽待办到此处，或点击下方添加' : '暂无待办' }}
           </li>
           <li
+            v-if="canEdit"
             class="add-card"
             role="button"
             tabindex="0"
@@ -837,6 +1091,132 @@ watch(projectId, async () => {
       </div>
     </template>
     </template>
+
+    <!-- 项目设置 -->
+    <div v-if="showSettings" class="modal-overlay" @click.self="closeSettings">
+      <div class="modal-card" @click.stop>
+        <div class="modal-head">
+          <div class="modal-title">
+            <h3>项目设置</h3>
+            <span class="modal-sub">管理员及以上可以修改项目信息</span>
+          </div>
+          <button type="button" class="modal-close" title="关闭" @click="closeSettings">
+            &#10005;
+          </button>
+        </div>
+        <p v-if="settingsError" class="member-error">{{ settingsError }}</p>
+        <form @submit.prevent="saveSettings">
+          <div class="form-group">
+            <label for="project-name">项目名称</label>
+            <input
+              id="project-name"
+              v-model="settingsName"
+              type="text"
+              maxlength="100"
+              required
+            />
+          </div>
+          <div class="form-group">
+            <label for="project-desc">项目描述</label>
+            <input
+              id="project-desc"
+              v-model="settingsDescription"
+              type="text"
+              maxlength="500"
+              placeholder="一句话说明这个项目（可选）"
+            />
+          </div>
+          <div class="modal-actions">
+            <button type="button" class="btn-secondary" @click="closeSettings">取消</button>
+            <button
+              type="submit"
+              class="btn-primary"
+              :disabled="savingSettings || !settingsName.trim()"
+            >
+              {{ savingSettings ? '保存中...' : '保存' }}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- 成员与权限 -->
+    <div v-if="showMembers" class="modal-overlay" @click.self="closeMembers">
+      <div class="modal-card member-modal" @click.stop>
+        <div class="modal-head">
+          <div class="modal-title">
+            <h3>项目成员</h3>
+            <span class="modal-sub">{{ memberCount }} 人 · 我是{{ roleText(projectRole) }}</span>
+          </div>
+          <button type="button" class="modal-close" title="关闭" @click="closeMembers">&#10005;</button>
+        </div>
+
+        <p v-if="memberError" class="member-error">{{ memberError }}</p>
+
+        <ul class="member-list">
+          <li v-for="m in members" :key="m.user_id" class="member-row">
+            <span class="avatar">{{ m.username.slice(0, 1).toUpperCase() }}</span>
+            <div class="member-info">
+              <div class="member-name">
+                {{ m.username }}
+                <span v-if="m.user_id === myUserId" class="self-tag">我</span>
+              </div>
+              <div class="member-email">{{ m.email }}</div>
+            </div>
+            <select
+              v-if="canEditMember(m)"
+              class="member-role-select"
+              :value="m.role"
+              :disabled="memberBusy"
+              @change="changeMemberRole(m, $event)"
+            >
+              <option v-for="r in assignableRoles" :key="r" :value="r">{{ roleText(r) }}</option>
+            </select>
+            <span v-else class="role-tag" :class="`role-${m.role}`">{{ roleText(m.role) }}</span>
+            <button
+              v-if="isOwner && m.user_id !== myUserId && !m.is_owner"
+              class="btn-link transfer-btn"
+              title="把项目所有权转让给对方"
+              @click="transferOwnership(m)"
+            >
+              转让
+            </button>
+            <button
+              v-if="canRemoveMember(m)"
+              class="btn-icon btn-danger"
+              :title="m.user_id === myUserId ? '退出项目' : '移除成员'"
+              @click="removeMember(m)"
+            >
+              &#10005;
+            </button>
+          </li>
+        </ul>
+
+        <form v-if="canManage" class="member-add" @submit.prevent="submitAddMember">
+          <input
+            v-model="addMemberForm.username"
+            type="text"
+            placeholder="用户名或注册邮箱"
+            maxlength="100"
+          />
+          <select v-model="addMemberForm.role">
+            <option v-for="r in assignableRoles" :key="r" :value="r">{{ roleText(r) }}</option>
+          </select>
+          <button
+            type="submit"
+            class="btn-primary"
+            :disabled="addingMember || !addMemberForm.username.trim()"
+          >
+            {{ addingMember ? '邀请中...' : '邀请' }}
+          </button>
+        </form>
+
+        <p class="member-hint">
+          只读：仅可查看 · 读写：可编辑，只能删自己创建的待办 · 管理员：管理成员、删除任意内容 ·
+          所有者：可删除项目、转让所有权
+        </p>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -1103,6 +1483,184 @@ watch(projectId, async () => {
   color: #aaa;
   margin: 0 0 0.5rem 0;
   flex-shrink: 0;
+}
+
+/* ===== 协作与权限 ===== */
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+}
+.role-chip {
+  border: 1px solid transparent;
+  border-radius: 999px;
+  padding: 0.25rem 0.7rem;
+  font-size: 0.78rem;
+  cursor: pointer;
+  background: #eef2f7;
+  color: #5b6774;
+  transition: filter 0.15s;
+}
+.role-chip:hover {
+  filter: brightness(0.96);
+}
+.role-chip.role-owner {
+  background: #e8f0fe;
+  color: #2f6fbf;
+}
+.role-chip.role-admin {
+  background: #fdf0e6;
+  color: #b06a2b;
+}
+.role-chip.role-editor {
+  background: #eaf6ee;
+  color: #3d8455;
+}
+.role-chip.role-viewer {
+  background: #f1f2f4;
+  color: #6b7785;
+}
+.readonly-banner {
+  margin-bottom: 0.6rem;
+  padding: 0.5rem 0.85rem;
+  border-radius: 8px;
+  background: #fff8e6;
+  border: 1px solid #f5e2b0;
+  color: #8a6d3b;
+  font-size: 0.82rem;
+  flex-shrink: 0;
+}
+.member-modal {
+  max-width: 480px;
+}
+.member-error {
+  margin: 0 0 0.75rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: 6px;
+  background: #fdecea;
+  color: #c0392b;
+  font-size: 0.8rem;
+}
+.member-list {
+  list-style: none;
+  margin: 0 0 0.9rem;
+  padding: 0;
+  max-height: 300px;
+  overflow-y: auto;
+}
+.member-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.5rem 0.15rem;
+  border-bottom: 1px solid #f1f3f6;
+}
+.member-row:last-child {
+  border-bottom: none;
+}
+.avatar {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: #e8f0fe;
+  color: #2f6fbf;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.85rem;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+.member-info {
+  flex: 1;
+  min-width: 0;
+}
+.member-name {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.88rem;
+  color: #2c3e50;
+}
+.self-tag {
+  font-size: 0.68rem;
+  color: #4a90d9;
+  background: #eef4fd;
+  border-radius: 4px;
+  padding: 0 0.3rem;
+}
+.member-email {
+  font-size: 0.72rem;
+  color: #9aa4b2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.role-tag {
+  font-size: 0.72rem;
+  padding: 0.1rem 0.45rem;
+  border-radius: 10px;
+  background: #eef2f7;
+  color: #5b6774;
+  white-space: nowrap;
+}
+.role-tag.role-owner {
+  background: #e8f0fe;
+  color: #2f6fbf;
+}
+.role-tag.role-admin {
+  background: #fdf0e6;
+  color: #b06a2b;
+}
+.role-tag.role-editor {
+  background: #eaf6ee;
+  color: #3d8455;
+}
+.role-tag.role-viewer {
+  background: #f1f2f4;
+  color: #6b7785;
+}
+.member-role-select {
+  padding: 0.25rem 0.4rem;
+  border: 1px solid #dde3ea;
+  border-radius: 6px;
+  font-size: 0.78rem;
+  background: #fff;
+  color: #2c3e50;
+}
+.transfer-btn {
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+.member-add {
+  display: flex;
+  gap: 0.45rem;
+}
+.member-add input {
+  flex: 1;
+  min-width: 0;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid #dde3ea;
+  border-radius: 8px;
+  font-size: 0.85rem;
+}
+.member-add input:focus {
+  outline: none;
+  border-color: #4a90d9;
+  box-shadow: 0 0 0 3px rgba(74, 144, 217, 0.15);
+}
+.member-add select {
+  padding: 0.45rem 0.5rem;
+  border: 1px solid #dde3ea;
+  border-radius: 8px;
+  font-size: 0.85rem;
+  background: #fff;
+}
+.member-hint {
+  margin: 0.75rem 0 0;
+  font-size: 0.72rem;
+  line-height: 1.6;
+  color: #9aa4b2;
 }
 
 /* ===== 看板布局 ===== */

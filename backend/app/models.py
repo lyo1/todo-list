@@ -3,11 +3,12 @@
 教程要点: 使用 Mapped 类型注解定义模型，建立表关系
 
 层级: User → Workspace → Project → (Group →) Todo
+协作: Project ↔ ProjectMember ↔ User（成员角色：viewer / editor / admin / owner）
 """
 
 from datetime import datetime
 
-from sqlalchemy import ForeignKey, String, func
+from sqlalchemy import ForeignKey, String, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.database import Base
@@ -27,6 +28,9 @@ class User(Base):
     )
     groups: Mapped[list["Group"]] = relationship(back_populates="owner", cascade="all, delete-orphan")
     todos: Mapped[list["Todo"]] = relationship(back_populates="owner", cascade="all, delete-orphan")
+    project_memberships: Mapped[list["ProjectMember"]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
 
 
 class Workspace(Base):
@@ -54,14 +58,44 @@ class Project(Base):
     sort_order: Mapped[int] = mapped_column(default=0, index=True)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     workspace_id: Mapped[int] = mapped_column(ForeignKey("workspaces.id"))
+    # 项目所有者（创建者，可转让）；DB 层可空以兼容迁移前的老数据，应用层始终写入
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id"), default=None, nullable=True, index=True
+    )
 
     workspace: Mapped["Workspace"] = relationship(back_populates="projects")
+    owner: Mapped["User | None"] = relationship(foreign_keys=[owner_id])
+    members: Mapped[list["ProjectMember"]] = relationship(
+        back_populates="project", cascade="all, delete-orphan"
+    )
     groups: Mapped[list["Group"]] = relationship(
         back_populates="project", cascade="all, delete-orphan"
     )
     todos: Mapped[list["Todo"]] = relationship(
         back_populates="project", cascade="all, delete-orphan"
     )
+
+
+class ProjectMember(Base):
+    """项目成员与角色
+
+    owner 角色在同一项目内唯一，且与 projects.owner_id 保持一致；
+    role 取值：viewer / editor / admin / owner
+    """
+
+    __tablename__ = "project_members"
+    __table_args__ = (
+        UniqueConstraint("project_id", "user_id", name="uq_project_members_project_user"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    project_id: Mapped[int] = mapped_column(ForeignKey("projects.id"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    role: Mapped[str] = mapped_column(String(20), default="editor")
+    joined_at: Mapped[datetime] = mapped_column(server_default=func.now())
+
+    project: Mapped["Project"] = relationship(back_populates="members")
+    user: Mapped["User"] = relationship(back_populates="project_memberships")
 
 
 class Group(Base):
@@ -94,6 +128,7 @@ class Todo(Base):
     color: Mapped[str | None] = mapped_column(String(20), default=None, nullable=True)
     sort_order: Mapped[int] = mapped_column(default=0, index=True)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    # 创建者；editor 只能删除自己创建的待办
     owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
     # 所属分组，NULL 表示「未分组」
     group_id: Mapped[int | None] = mapped_column(ForeignKey("groups.id"), default=None, nullable=True, index=True)

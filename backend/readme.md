@@ -14,7 +14,8 @@
   │       └── todos.py        # Todo CRUD + 分页过滤
   └── tests/
       ├── conftest.py         # 测试配置 (内存数据库、fixtures)
-      └── test_api.py         # 11 个测试用例
+      ├── test_api.py         # 接口测试
+      └── test_collaboration.py  # 协作与角色权限测试
 
   覆盖的 FastAPI 核心知识点
 
