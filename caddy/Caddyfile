@@ -1,0 +1,34 @@
+# Todo Demo TLS 入口：Let's Encrypt 公网 IP 短证书（6 天，自动续期）
+{
+	# 裸 IP 访问时客户端可能不带 SNI，指定默认证书避免握手失败
+	default_sni 43.155.180.78
+	# 两个站点共用 80 端口，重定向手动配置，避免自动规则冲突
+	auto_https disable_redirects
+}
+
+# HTTP：仅用于 ACME HTTP-01 验证（Caddy 内部优先处理），其余跳转 https
+http://43.155.180.78:80 {
+	redir https://43.155.180.78{uri} permanent
+}
+
+# 前端
+https://43.155.180.78 {
+	tls {
+		issuer acme {
+			profile shortlived
+			disable_tlsalpn_challenge
+		}
+	}
+	reverse_proxy todo-frontend:80
+}
+
+# 后端 API
+https://43.155.180.78:8443 {
+	tls {
+		issuer acme {
+			profile shortlived
+			disable_tlsalpn_challenge
+		}
+	}
+	reverse_proxy todo-backend:8000
+}
