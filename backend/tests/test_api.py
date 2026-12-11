@@ -33,10 +33,13 @@ class TestWorkspaceCRUD:
         assert resp.json()["name"] == "新名"
 
     def test_delete_workspace(self, client, auth_headers):
+        # 首次拉取列表会补出默认工作区，普通工作区可以删，删完只剩默认工作区
+        default_ws = client.get("/workspaces/", headers=auth_headers).json()[0]
         wid = client.post("/workspaces/", json={"name": "A"}, headers=auth_headers).json()["id"]
         resp = client.delete(f"/workspaces/{wid}", headers=auth_headers)
         assert resp.status_code == 204
-        assert client.get("/workspaces/", headers=auth_headers).json() == []
+        remaining = client.get("/workspaces/", headers=auth_headers).json()
+        assert [w["id"] for w in remaining] == [default_ws["id"]]
 
     def test_workspace_not_found(self, client, auth_headers):
         resp = client.patch("/workspaces/9999", json={"name": "x"}, headers=auth_headers)
@@ -53,7 +56,9 @@ class TestWorkspaceCRUD:
         other_headers = {"Authorization": f"Bearer {other_token}"}
         resp = client.get("/workspaces/", headers=other_headers)
         assert resp.status_code == 200
-        assert resp.json() == []
+        # 新用户只会看到自己的默认工作区，看不到别人的
+        assert [w["name"] for w in resp.json()] == ["默认工作区"]
+        assert resp.json()[0]["is_default"] is True
 
 
 class TestProjectCRUD:
@@ -119,6 +124,55 @@ class TestProjectReorder:
         resp = client.post("/projects/reorder", json={"ordered_ids": new_order}, headers=auth_headers)
         assert resp.status_code == 200
         assert [p["id"] for p in resp.json()] == new_order
+
+    def test_move_project_to_another_workspace(self, client, auth_headers):
+        """跨工作区拖拽：带上目标 workspace_id，换归属并按列表顺序排列"""
+        ws_a = client.post("/workspaces/", json={"name": "A"}, headers=auth_headers).json()["id"]
+        ws_b = client.post("/workspaces/", json={"name": "B"}, headers=auth_headers).json()["id"]
+        a1 = client.post("/projects/", json={"name": "A1", "workspace_id": ws_a}, headers=auth_headers).json()
+        a2 = client.post("/projects/", json={"name": "A2", "workspace_id": ws_a}, headers=auth_headers).json()
+        b1 = client.post("/projects/", json={"name": "B1", "workspace_id": ws_b}, headers=auth_headers).json()
+
+        resp = client.post(
+            "/projects/reorder",
+            json={"ordered_ids": [b1["id"], a2["id"]], "workspace_id": ws_b},
+            headers=auth_headers,
+        )
+        assert resp.status_code == 200
+        assert [(p["name"], p["workspace_id"]) for p in resp.json()] == [("B1", ws_b), ("A2", ws_b)]
+
+        # 源工作区只剩没被拖走的项目，被拖走的项目归属已变
+        left = client.get(f"/projects/?workspace_id={ws_a}", headers=auth_headers).json()
+        assert [p["id"] for p in left] == [a1["id"]]
+        moved = client.get(f"/projects/{a2['id']}", headers=auth_headers).json()
+        assert moved["workspace_id"] == ws_b
+
+        # 拖到别人（不存在）的工作区要被拒绝
+        resp = client.post(
+            "/projects/reorder",
+            json={"ordered_ids": [a1["id"]], "workspace_id": 9999},
+            headers=auth_headers,
+        )
+        assert resp.status_code == 404
+
+    def test_move_project_to_other_users_workspace_forbidden(self, client, auth_headers):
+        wid = client.post("/workspaces/", json={"name": "W"}, headers=auth_headers).json()["id"]
+        pid = client.post("/projects/", json={"name": "P", "workspace_id": wid}, headers=auth_headers).json()["id"]
+        client.post("/auth/register", json={
+            "username": "other2", "email": "other2@example.com", "password": "password123",
+        })
+        other_token = client.post("/auth/login", data={
+            "username": "other2", "password": "password123",
+        }).json()["access_token"]
+        other_headers = {"Authorization": f"Bearer {other_token}"}
+        other_ws = client.post("/workspaces/", json={"name": "别人的"}, headers=other_headers).json()["id"]
+
+        resp = client.post(
+            "/projects/reorder",
+            json={"ordered_ids": [pid], "workspace_id": other_ws},
+            headers=auth_headers,
+        )
+        assert resp.status_code == 404
 
 
 class TestUpload:

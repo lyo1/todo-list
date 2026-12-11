@@ -4,6 +4,8 @@ export interface Workspace {
   id: number
   name: string
   sort_order: number
+  /** 默认工作区：每个用户有且仅有一个，不可删除，删除其他工作区时项目迁入这里 */
+  is_default: boolean
   created_at: string
   owner_id: number
 }
