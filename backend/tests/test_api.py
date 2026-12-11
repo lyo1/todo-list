@@ -33,10 +33,13 @@ class TestWorkspaceCRUD:
         assert resp.json()["name"] == "新名"
 
     def test_delete_workspace(self, client, auth_headers):
+        # 首次拉取列表会补出默认工作区，普通工作区可以删，删完只剩默认工作区
+        default_ws = client.get("/workspaces/", headers=auth_headers).json()[0]
         wid = client.post("/workspaces/", json={"name": "A"}, headers=auth_headers).json()["id"]
         resp = client.delete(f"/workspaces/{wid}", headers=auth_headers)
         assert resp.status_code == 204
-        assert client.get("/workspaces/", headers=auth_headers).json() == []
+        remaining = client.get("/workspaces/", headers=auth_headers).json()
+        assert [w["id"] for w in remaining] == [default_ws["id"]]
 
     def test_workspace_not_found(self, client, auth_headers):
         resp = client.patch("/workspaces/9999", json={"name": "x"}, headers=auth_headers)
@@ -53,7 +56,9 @@ class TestWorkspaceCRUD:
         other_headers = {"Authorization": f"Bearer {other_token}"}
         resp = client.get("/workspaces/", headers=other_headers)
         assert resp.status_code == 200
-        assert resp.json() == []
+        # 新用户只会看到自己的默认工作区，看不到别人的
+        assert [w["name"] for w in resp.json()] == ["默认工作区"]
+        assert resp.json()[0]["is_default"] is True
 
 
 class TestProjectCRUD:

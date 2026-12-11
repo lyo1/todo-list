@@ -32,6 +32,8 @@ class WorkspaceResponse(BaseModel):
     id: int
     name: str
     sort_order: int
+    # 默认工作区标记：不可删除，删除其他工作区时其项目迁入这里
+    is_default: bool = False
     created_at: datetime
     owner_id: int
 

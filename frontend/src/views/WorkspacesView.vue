@@ -6,6 +6,7 @@ import {
   createWorkspace,
   updateWorkspace,
   deleteWorkspace,
+  reorderWorkspaces,
   type Workspace,
 } from '../api/workspaces'
 import {
@@ -132,17 +133,98 @@ function cancelEditWs() {
 }
 
 async function handleDeleteWs(ws: Workspace) {
-  if (
-    !confirm(
-      `确定删除工作区「${ws.name}」吗？其下所有项目、分组和待办都会被删除。`,
-    )
-  )
-    return
+  // 默认工作区不可删除，后端也会拦，这里直接挡掉
+  if (ws.is_default) return
+  const count = (projectsMap[ws.id] || []).length
+  const moveTip = count
+    ? `其中的 ${count} 个项目不会被删除，会自动移动到默认工作区。`
+    : '其下暂无项目。'
+  if (!confirm(`确定删除工作区「${ws.name}」吗？${moveTip}`)) return
   await deleteWorkspace(ws.id)
   delete projectsMap[ws.id]
   loadedWs.value.delete(ws.id)
   expandedWs.value.delete(ws.id)
   await loadWorkspaces()
+  // 项目已迁入默认工作区，刷新它的项目列表
+  const defaultWs = workspaces.value.find((w) => w.is_default)
+  if (defaultWs) {
+    expandedWs.value.add(defaultWs.id)
+    await loadProjects(defaultWs.id)
+  }
+}
+
+// ---- 工作区排序拖拽（默认工作区同样可以拖动）----
+const dragWsId = ref<number | null>(null)
+const dragOverWsId = ref<number | null>(null)
+const dragOverWsPos = ref<'before' | 'after' | null>(null)
+let wsReorderGen = 0
+
+function clearWsDragState() {
+  dragWsId.value = null
+  dragOverWsId.value = null
+  dragOverWsPos.value = null
+}
+
+function onWsDragStart(ws: Workspace, e: DragEvent) {
+  dragWsId.value = ws.id
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', String(ws.id))
+  }
+}
+
+function onWsDragOver(ws: Workspace, e: DragEvent) {
+  if (dragWsId.value === null) return
+  e.preventDefault()
+  if (dragWsId.value === ws.id) {
+    dragOverWsId.value = null
+    dragOverWsPos.value = null
+    return
+  }
+  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
+  dragOverWsId.value = ws.id
+  dragOverWsPos.value = e.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+}
+
+function onWsDrop(ws: Workspace, e: DragEvent) {
+  e.preventDefault()
+  e.stopPropagation()
+  const fromId = dragWsId.value
+  const pos = dragOverWsPos.value
+  clearWsDragState()
+  if (fromId === null || fromId === ws.id || pos === null) return
+  void moveWorkspace(fromId, ws.id, pos)
+}
+
+function onWsDragEnd() {
+  clearWsDragState()
+}
+
+function moveWorkspace(fromId: number, targetId: number, pos: 'before' | 'after') {
+  const list = [...workspaces.value]
+  const fromIdx = list.findIndex((w) => w.id === fromId)
+  if (fromIdx === -1) return
+  const [moved] = list.splice(fromIdx, 1)
+  let targetIdx = list.findIndex((w) => w.id === targetId)
+  if (targetIdx === -1) return
+  if (pos === 'after') targetIdx += 1
+  list.splice(targetIdx, 0, moved)
+  void persistWsOrder(list)
+}
+
+async function persistWsOrder(list: Workspace[]) {
+  const gen = ++wsReorderGen
+  const snapshot = workspaces.value
+  workspaces.value = list // 乐观更新
+  try {
+    const { data } = await reorderWorkspaces(list.map((w) => w.id))
+    if (gen === wsReorderGen) workspaces.value = data
+  } catch {
+    if (gen === wsReorderGen) {
+      workspaces.value = snapshot
+      await loadWorkspaces()
+    }
+  }
 }
 
 // ---- 项目 CRUD ----
@@ -280,7 +362,9 @@ onBeforeUnmount(() => {
     </header>
 
     <div class="toolbar">
-      <span class="hint">选择或创建一个工作区，在其下管理项目；点击项目进入待办看板，可在项目内邀请成员协作。</span>
+      <span class="hint"
+        >选择或创建一个工作区，在其下管理项目；点击项目进入待办看板，可在项目内邀请成员协作。默认工作区不可删除，删除其他工作区时其中的项目会自动迁入默认工作区。</span
+      >
       <button class="btn-primary" @click="showAddWs = !showAddWs">
         {{ showAddWs ? '取消' : '+ 新建工作区' }}
       </button>
@@ -331,8 +415,25 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="ws-list">
-      <div v-for="ws in workspaces" :key="ws.id" class="ws-card">
-        <div class="ws-header">
+      <div
+        v-for="ws in workspaces"
+        :key="ws.id"
+        class="ws-card"
+        :class="{
+          'ws-dragging': dragWsId === ws.id,
+          'ws-drag-over-before': dragOverWsId === ws.id && dragOverWsPos === 'before',
+          'ws-drag-over-after': dragOverWsId === ws.id && dragOverWsPos === 'after',
+        }"
+        @dragover="onWsDragOver(ws, $event)"
+        @drop="onWsDrop(ws, $event)"
+      >
+        <div
+          class="ws-header"
+          :draggable="editingWsId !== ws.id"
+          @dragstart="onWsDragStart(ws, $event)"
+          @dragend="onWsDragEnd"
+        >
+          <span class="drag-grip" title="按住拖动，调整工作区顺序">&#8942;&#8942;</span>
           <button class="collapse-btn" @click="toggleExpand(ws)">
             {{ isExpanded(ws.id) ? '▾' : '▸' }}
           </button>
@@ -349,13 +450,26 @@ onBeforeUnmount(() => {
           </template>
           <template v-else>
             <span class="ws-name" @click="toggleExpand(ws)">{{ ws.name }}</span>
+            <span
+              v-if="ws.is_default"
+              class="default-tag"
+              title="默认工作区不可删除；删除其他工作区时，其中的项目会自动迁入这里"
+              >默认</span
+            >
             <span v-if="loadedWs.has(ws.id)" class="count">
               {{ (projectsMap[ws.id] || []).length }} 个项目
             </span>
           </template>
           <div v-if="editingWsId !== ws.id" class="ws-actions">
             <button class="btn-icon" title="重命名" @click="startEditWs(ws)">&#9998;</button>
-            <button class="btn-icon btn-danger" title="删除" @click="handleDeleteWs(ws)">&#10005;</button>
+            <button
+              v-if="!ws.is_default"
+              class="btn-icon btn-danger"
+              title="删除（其下项目会迁移到默认工作区）"
+              @click="handleDeleteWs(ws)"
+            >
+              &#10005;
+            </button>
           </div>
         </div>
 
@@ -576,10 +690,53 @@ onBeforeUnmount(() => {
   gap: 0.75rem;
 }
 .ws-card {
+  position: relative;
   background: #fff;
   border-radius: 10px;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
   overflow: hidden;
+}
+.ws-card.ws-dragging {
+  opacity: 0.5;
+}
+.ws-card.ws-drag-over-before::before,
+.ws-card.ws-drag-over-after::after {
+  content: '';
+  position: absolute;
+  left: 0.4rem;
+  right: 0.4rem;
+  height: 3px;
+  border-radius: 2px;
+  background: #4a90d9;
+  z-index: 2;
+}
+.ws-card.ws-drag-over-before::before {
+  top: 0;
+}
+.ws-card.ws-drag-over-after::after {
+  bottom: 0;
+}
+.drag-grip {
+  color: #c6cfda;
+  font-size: 0.7rem;
+  line-height: 1;
+  letter-spacing: -1px;
+  cursor: grab;
+  user-select: none;
+}
+.ws-header:active .drag-grip {
+  cursor: grabbing;
+}
+.default-tag {
+  font-size: 0.68rem;
+  line-height: 1.6;
+  color: #2f6fbf;
+  background: #e8f0fe;
+  border: 1px solid #d5e3fb;
+  border-radius: 10px;
+  padding: 0 0.4rem;
+  white-space: nowrap;
+  cursor: help;
 }
 .ws-header {
   display: flex;

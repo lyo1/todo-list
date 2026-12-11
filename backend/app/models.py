@@ -3,6 +3,7 @@
 教程要点: 使用 Mapped 类型注解定义模型，建立表关系
 
 层级: User → Workspace → Project → (Group →) Todo
+默认工作区: Workspace.is_default 为 True 的那一个，不可删除，删除其他工作区时项目迁入
 协作: Project ↔ ProjectMember ↔ User（成员角色：viewer / editor / admin / owner）
 """
 
@@ -39,6 +40,8 @@ class Workspace(Base):
     id: Mapped[int] = mapped_column(primary_key=True, index=True)
     name: Mapped[str] = mapped_column(String(100))
     sort_order: Mapped[int] = mapped_column(default=0, index=True)
+    # 是否默认工作区：每个用户有且仅有一个，不可删除，但可以拖拽排序
+    is_default: Mapped[bool] = mapped_column(default=False, index=True)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
     owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
 
