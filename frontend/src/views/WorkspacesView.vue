@@ -27,8 +27,13 @@ import {
 } from '../api/projects'
 import { withBase } from '../api/client'
 import { authState, clearAuth, fetchUser } from '../stores/auth'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
+import { useConfirm } from '../composables/useConfirm'
 
 const router = useRouter()
+
+// 卡片式确认弹窗（替代浏览器默认 confirm）
+const { confirmState, askConfirm, answerConfirm } = useConfirm()
 
 // ---- 数据 ----
 const workspaces = ref<Workspace[]>([])
@@ -183,7 +188,13 @@ async function handleDeleteWs(ws: Workspace) {
   const moveTip = count
     ? `其中的 ${count} 个项目不会被删除，会自动移动到默认工作区。`
     : '其下暂无项目。'
-  if (!confirm(`确定删除工作区「${ws.name}」吗？${moveTip}`)) return
+  const ok = await askConfirm({
+    title: '删除工作区',
+    message: `确定删除工作区「${ws.name}」吗？`,
+    detail: moveTip,
+    confirmText: '删除工作区',
+  })
+  if (!ok) return
   await deleteWorkspace(ws.id)
   delete projectsMap[ws.id]
   loadedWs.value.delete(ws.id)
@@ -642,7 +653,13 @@ function canManageProject(p: Project) {
 }
 
 async function handleDeleteProject(p: Project) {
-  if (!confirm(`确定删除项目「${p.name}」吗？其下分组和待办都会被删除。`)) return
+  const ok = await askConfirm({
+    title: '删除项目',
+    message: `确定删除项目「${p.name}」吗？`,
+    detail: '其下的分组和待办会一并删除，且无法恢复。',
+    confirmText: '删除项目',
+  })
+  if (!ok) return
   await deleteProject(p.id)
   await loadProjects(p.workspace_id)
 }
@@ -989,6 +1006,18 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </div>
+
+    <ConfirmDialog
+      :open="confirmState.open"
+      :title="confirmState.title"
+      :message="confirmState.message"
+      :detail="confirmState.detail"
+      :confirm-text="confirmState.confirmText"
+      :cancel-text="confirmState.cancelText"
+      :tone="confirmState.tone"
+      @confirm="answerConfirm(true)"
+      @cancel="answerConfirm(false)"
+    />
   </div>
 </template>
 
