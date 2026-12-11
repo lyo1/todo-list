@@ -17,6 +17,15 @@ export const ROLE_DESCRIPTIONS: Record<ProjectRole, string> = {
   owner: '全部权限，可删除项目、转让所有权',
 }
 
+export interface MemberBrief {
+  user_id: number
+  username: string
+  nickname: string | null
+  avatar_url: string | null
+  role: ProjectRole
+  is_owner: boolean
+}
+
 export interface Project {
   id: number
   name: string
@@ -29,15 +38,36 @@ export interface Project {
   /** 当前登录用户在该项目中的角色 */
   role: ProjectRole | null
   member_count: number
+  /** 项目卡上的头像预览，最多 4 个 */
+  member_preview: MemberBrief[]
+  /** 任务总数 / 未完成数 */
+  todo_total: number
+  todo_pending: number
 }
 
 export interface ProjectMember {
   user_id: number
   username: string
+  nickname: string | null
+  avatar_url: string | null
   email: string
   role: ProjectRole
   joined_at: string
   is_owner: boolean
+}
+
+/** 单个分组的任务统计，group_id 为 null 表示「未分组」 */
+export interface GroupTaskStats {
+  group_id: number | null
+  total: number
+  pending: number
+}
+
+export interface ProjectStats {
+  total: number
+  pending: number
+  completed: number
+  groups: GroupTaskStats[]
 }
 
 export interface UploadResult {
@@ -103,6 +133,11 @@ export function reorderProjects(orderedIds: number[], workspaceId?: number) {
 /** 别人邀请我协作的项目 */
 export function listSharedProjects() {
   return client.get<Project[]>('/projects/shared')
+}
+
+/** 项目任务统计：不受列表筛选与分页影响 */
+export function getProjectStats(projectId: number) {
+  return client.get<ProjectStats>(`/projects/${projectId}/stats`)
 }
 
 export function listProjectMembers(projectId: number) {

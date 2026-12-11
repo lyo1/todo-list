@@ -3,8 +3,18 @@ import client from './client'
 export interface UserResponse {
   id: number
   username: string
+  /** 展示用昵称，注册必填；老数据由后端回填为用户名 */
+  nickname: string | null
+  /** 头像路径（/uploads/xxx.jpg），null 表示用首字母兜底头像 */
+  avatar_url: string | null
   email: string
   created_at: string
+}
+
+export interface UserProfileUpdate {
+  nickname?: string
+  /** 传 null 表示清除头像 */
+  avatar_url?: string | null
 }
 
 export interface Token {
@@ -14,6 +24,8 @@ export interface Token {
 
 export interface RegisterPayload {
   username: string
+  /** 昵称必填（界面层校验），允许重名 */
+  nickname: string
   email: string
   password: string
 }
@@ -43,6 +55,11 @@ export function login(username: string, password: string) {
 
 export function getMe() {
   return client.get<UserResponse>('/auth/me')
+}
+
+/** 更新当前用户的昵称与头像 */
+export function updateMe(payload: UserProfileUpdate) {
+  return client.patch<UserResponse>('/auth/me', payload)
 }
 
 /** 申请重置密码：后端会给注册邮箱发送一次性重置链接 */

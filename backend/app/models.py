@@ -22,6 +22,10 @@ class User(Base):
     username: Mapped[str] = mapped_column(String(50), unique=True, index=True)
     email: Mapped[str] = mapped_column(String(100), unique=True, index=True)
     hashed_password: Mapped[str] = mapped_column(String(200))
+    # 昵称：注册必填（界面层），老数据由迁移回填为 username；允许重复
+    nickname: Mapped[str | None] = mapped_column(String(50), default=None, nullable=True)
+    # 头像：/uploads/ 下的相对路径；NULL 表示使用昵称首字母兜底头像
+    avatar_url: Mapped[str | None] = mapped_column(String(500), default=None, nullable=True)
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
 
     workspaces: Mapped[list["Workspace"]] = relationship(

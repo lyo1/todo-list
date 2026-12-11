@@ -11,13 +11,13 @@
 """
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, or_
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
 from app.auth import get_current_user
 from app.database import get_db
 from app.deps import get_project_access, require_project_role
-from app.models import Project, ProjectMember, User, Workspace
+from app.models import Project, ProjectMember, Todo, User, Workspace
 from app.permissions import (
     ASSIGNABLE_ROLES,
     ROLE_ADMIN,
@@ -25,12 +25,15 @@ from app.permissions import (
     ROLE_RANK,
 )
 from app.schemas import (
+    GroupTaskStats,
+    MemberBrief,
     ProjectCreate,
     ProjectMemberAdd,
     ProjectMemberResponse,
     ProjectMemberUpdate,
     ProjectReorder,
     ProjectResponse,
+    ProjectStats,
     ProjectTransfer,
     ProjectUpdate,
 )
@@ -79,12 +82,6 @@ def _roles_for(db: Session, project_ids: list[int], user_id: int) -> dict[int, s
     return {project_id: role for project_id, role in rows}
 
 
-def _project_response(project: Project, role: str, member_count: int) -> ProjectResponse:
-    return ProjectResponse.model_validate(project).model_copy(
-        update={"role": role, "member_count": member_count}
-    )
-
-
 def _ensure_owner_membership(db: Session, project: Project) -> None:
     """兼容历史数据：所有者缺少成员记录时补一条"""
     if project.owner_id is None:
@@ -110,10 +107,112 @@ def _member_response(member: ProjectMember, owner_id: int | None) -> ProjectMemb
     return ProjectMemberResponse(
         user_id=member.user_id,
         username=member.user.username,
+        nickname=member.user.nickname,
+        avatar_url=member.user.avatar_url,
         email=member.user.email,
         role=member.role,
         joined_at=member.joined_at,
         is_owner=member.user_id == owner_id,
+    )
+
+
+def _project_response(
+    project: Project,
+    role: str,
+    member_count: int,
+    preview: list[MemberBrief] | None = None,
+    todo_total: int = 0,
+    todo_pending: int = 0,
+) -> ProjectResponse:
+    """组装项目响应，附带头像预览与任务统计"""
+    return ProjectResponse.model_validate(project).model_copy(
+        update={
+            "role": role,
+            "member_count": member_count,
+            "member_preview": preview or [],
+            "todo_total": todo_total,
+            "todo_pending": todo_pending,
+        }
+    )
+
+
+def _todo_counts(db: Session, project_ids: list[int]) -> dict[int, tuple[int, int]]:
+    """批量统计项目的任务总数与未完成数，避免逐项目查询（N+1）"""
+    if not project_ids:
+        return {}
+    rows = (
+        db.query(
+            Todo.project_id,
+            func.count(Todo.id),
+            func.coalesce(
+                func.sum(case((Todo.completed.is_(False), 1), else_=0)), 0
+            ),
+        )
+        .filter(Todo.project_id.in_(project_ids))
+        .group_by(Todo.project_id)
+        .all()
+    )
+    return {
+        project_id: (int(total), int(pending))
+        for project_id, total, pending in rows
+        if project_id is not None
+    }
+
+
+def _member_previews(
+    db: Session, projects: list[Project], limit: int = 8
+) -> dict[int, list[MemberBrief]]:
+    """批量取每个项目的头像预览：角色高的在前，同角色按加入时间"""
+    if not projects:
+        return {}
+    owner_by_project = {p.id: p.owner_id for p in projects}
+    rows = (
+        db.query(ProjectMember, User)
+        .join(User, ProjectMember.user_id == User.id)
+        .filter(ProjectMember.project_id.in_(list(owner_by_project)))
+        .all()
+    )
+    grouped: dict[int, list[tuple[ProjectMember, User]]] = {}
+    for member, user in rows:
+        grouped.setdefault(member.project_id, []).append((member, user))
+
+    previews: dict[int, list[MemberBrief]] = {}
+    for project_id, items in grouped.items():
+        items.sort(key=lambda item: (-ROLE_RANK.get(item[0].role, 0), item[0].joined_at))
+        previews[project_id] = [
+            MemberBrief(
+                user_id=member.user_id,
+                username=user.username,
+                nickname=user.nickname,
+                avatar_url=user.avatar_url,
+                role=member.role,
+                is_owner=member.user_id == owner_by_project.get(project_id),
+            )
+            for member, user in items[:limit]
+        ]
+    return previews
+
+
+def _project_extras(
+    db: Session, projects: list[Project]
+) -> tuple[dict[int, list[MemberBrief]], dict[int, tuple[int, int]]]:
+    """一次取齐列表页需要的头像预览与任务统计"""
+    return _member_previews(db, projects), _todo_counts(db, [p.id for p in projects])
+
+
+def _single_project_response(
+    db: Session, project: Project, role: str, member_count: int
+) -> ProjectResponse:
+    """单个项目响应：直接就地聚合，避免走批量查询"""
+    previews, counts = _project_extras(db, [project])
+    total, pending = counts.get(project.id, (0, 0))
+    return _project_response(
+        project,
+        role,
+        member_count,
+        preview=previews.get(project.id, []),
+        todo_total=total,
+        todo_pending=pending,
     )
 
 
@@ -185,7 +284,7 @@ def create_project(
         db.add(ProjectMember(project_id=project.id, user_id=user_id, role=role))
     db.commit()
     db.refresh(project)
-    return _project_response(project, ROLE_OWNER, 1 + len(invitees))
+    return _single_project_response(db, project, ROLE_OWNER, 1 + len(invitees))
 
 
 @router.get("/", response_model=list[ProjectResponse])
@@ -204,14 +303,21 @@ def list_projects(
     )
     counts = _member_counts(db, [p.id for p in projects])
     roles = _roles_for(db, [p.id for p in projects], current_user.id)
-    return [
-        _project_response(
-            p,
-            ROLE_OWNER if p.owner_id == current_user.id else roles.get(p.id, ROLE_OWNER),
-            counts.get(p.id, 1),
+    previews, todo_counts = _project_extras(db, projects)
+    result = []
+    for p in projects:
+        total, pending = todo_counts.get(p.id, (0, 0))
+        result.append(
+            _project_response(
+                p,
+                ROLE_OWNER if p.owner_id == current_user.id else roles.get(p.id, ROLE_OWNER),
+                counts.get(p.id, 1),
+                preview=previews.get(p.id, []),
+                todo_total=total,
+                todo_pending=pending,
+            )
         )
-        for p in projects
-    ]
+    return result
 
 
 @router.get("/shared", response_model=list[ProjectResponse])
@@ -239,9 +345,21 @@ def list_shared_projects(
         .all()
     )
     counts = _member_counts(db, [p.id for p in projects])
-    return [
-        _project_response(p, role_map[p.id], counts.get(p.id, 0)) for p in projects
-    ]
+    previews, todo_counts = _project_extras(db, projects)
+    result = []
+    for p in projects:
+        total, pending = todo_counts.get(p.id, (0, 0))
+        result.append(
+            _project_response(
+                p,
+                role_map[p.id],
+                counts.get(p.id, 0),
+                preview=previews.get(p.id, []),
+                todo_total=total,
+                todo_pending=pending,
+            )
+        )
+    return result
 
 
 @router.get("/{project_id}", response_model=ProjectResponse)
@@ -253,7 +371,7 @@ def get_project(
     """根据 ID 获取单个项目（项目成员均可查看）"""
     project, role = get_project_access(db, project_id, current_user.id)
     counts = _member_counts(db, [project.id])
-    return _project_response(project, role, counts.get(project.id, 0))
+    return _single_project_response(db, project, role, counts.get(project.id, 0))
 
 
 @router.patch("/{project_id}", response_model=ProjectResponse)
@@ -271,7 +389,7 @@ def update_project(
     db.commit()
     db.refresh(project)
     counts = _member_counts(db, [project.id])
-    return _project_response(project, role, counts.get(project.id, 0))
+    return _single_project_response(db, project, role, counts.get(project.id, 0))
 
 
 @router.delete("/{project_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -337,17 +455,59 @@ def reorder_projects(
     )
     counts = _member_counts(db, [p.id for p in ordered])
     roles = _roles_for(db, [p.id for p in ordered], current_user.id)
-    return [
-        _project_response(
-            p,
-            ROLE_OWNER if p.owner_id == current_user.id else roles.get(p.id, ROLE_OWNER),
-            counts.get(p.id, 1),
+    previews, todo_counts = _project_extras(db, ordered)
+    result = []
+    for p in ordered:
+        total, pending = todo_counts.get(p.id, (0, 0))
+        result.append(
+            _project_response(
+                p,
+                ROLE_OWNER if p.owner_id == current_user.id else roles.get(p.id, ROLE_OWNER),
+                counts.get(p.id, 1),
+                preview=previews.get(p.id, []),
+                todo_total=total,
+                todo_pending=pending,
+            )
         )
-        for p in ordered
-    ]
+    return result
 
 
 # ---- 项目成员（协作）----
+
+@router.get("/{project_id}/stats", response_model=ProjectStats)
+def get_project_stats(
+    project_id: int,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """项目任务统计：总数 / 未完成 / 已完成，以及按分组的明细
+
+    - 走数据库聚合，不受待办列表的筛选条件与分页影响
+    - groups 里 group_id 为 null 的那项就是「未分组」
+    """
+    project, _ = get_project_access(db, project_id, current_user.id)
+    rows = (
+        db.query(
+            Todo.group_id,
+            func.count(Todo.id),
+            func.coalesce(
+                func.sum(case((Todo.completed.is_(False), 1), else_=0)), 0
+            ),
+        )
+        .filter(Todo.project_id == project.id)
+        .group_by(Todo.group_id)
+        .all()
+    )
+    groups = [
+        GroupTaskStats(group_id=group_id, total=int(total), pending=int(pending))
+        for group_id, total, pending in rows
+    ]
+    total = sum(item.total for item in groups)
+    pending = sum(item.pending for item in groups)
+    return ProjectStats(
+        total=total, pending=pending, completed=total - pending, groups=groups
+    )
+
 
 @router.get("/{project_id}/members", response_model=list[ProjectMemberResponse])
 def list_members(

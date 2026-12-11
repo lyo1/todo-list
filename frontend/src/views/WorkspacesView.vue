@@ -26,11 +26,19 @@ import {
   type ProjectRole,
 } from '../api/projects'
 import { withBase } from '../api/client'
-import { authState, clearAuth, fetchUser } from '../stores/auth'
+import { authState, clearAuth, displayName, fetchUser } from '../stores/auth'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
+import UserAvatar from '../components/UserAvatar.vue'
+import MemberAvatarStack from '../components/MemberAvatarStack.vue'
+import CountBadge from '../components/CountBadge.vue'
+import ProfileDialog from '../components/ProfileDialog.vue'
 import { useConfirm } from '../composables/useConfirm'
 
 const router = useRouter()
+
+// 我的昵称（昵称优先，兜底用户名）与资料弹窗
+const myName = computed(() => displayName(authState.user))
+const showProfile = ref(false)
 
 // 卡片式确认弹窗（替代浏览器默认 confirm）
 const { confirmState, askConfirm, answerConfirm } = useConfirm()
@@ -41,6 +49,13 @@ const workspaces = ref<Workspace[]>([])
 const sharedProjects = ref<Project[]>([])
 const projectsMap = reactive<Record<number, Project[]>>({})
 const loadedWs = ref<Set<number>>(new Set())
+
+/** 改完昵称/头像后，把已加载工作区的项目卡预览一起刷新 */
+async function refreshLoadedProjects() {
+  await Promise.all(
+    workspaces.value.filter((ws) => loadedWs.value.has(ws.id)).map((ws) => loadProjects(ws.id)),
+  )
+}
 const expandedWs = ref<Set<number>>(new Set())
 
 // ---- 工作区 ----
@@ -698,10 +713,31 @@ onBeforeUnmount(() => {
     <header class="app-header">
       <h1>工作区</h1>
       <div class="user-info">
-        <span v-if="authState.user">{{ authState.user.username }}</span>
+        <button
+          type="button"
+          class="user-me"
+          title="编辑我的昵称和头像"
+          @click="showProfile = true"
+        >
+          <UserAvatar
+            :name="myName"
+            :src="authState.user?.avatar_url"
+            :user-id="authState.user?.id"
+            :size="28"
+            :ring="false"
+          />
+          <span class="user-me-name">{{ myName }}</span>
+        </button>
         <button class="btn-link" @click="handleLogout">退出</button>
       </div>
     </header>
+
+    <ProfileDialog
+      :open="showProfile"
+      :user="authState.user"
+      @close="showProfile = false"
+      @saved="refreshLoadedProjects"
+    />
 
     <div class="toolbar">
       <span class="hint"
@@ -743,6 +779,18 @@ onBeforeUnmount(() => {
           <div class="project-card-title" :title="p.name">{{ p.name }}</div>
           <div v-if="p.description" class="project-card-desc" :title="p.description">
             {{ p.description }}
+          </div>
+          <div class="project-card-meta">
+            <MemberAvatarStack
+              v-if="p.member_preview && p.member_preview.length"
+              :members="p.member_preview"
+              :current-user-id="authState.user?.id"
+              :size="22"
+              :max-count="4"
+              :interactive="false"
+              :total-count="p.member_count"
+            />
+            <CountBadge :total="p.todo_total" :pending="p.todo_pending" size="sm" />
           </div>
           <div class="project-card-footer">
             <span class="role-tag" :class="`role-${p.role}`">{{ roleText(p.role) }}</span>
@@ -850,11 +898,20 @@ onBeforeUnmount(() => {
               <div v-if="p.description" class="project-card-desc" :title="p.description">
                 {{ p.description }}
               </div>
+              <div class="project-card-meta">
+                <MemberAvatarStack
+                  v-if="p.member_preview && p.member_preview.length"
+                  :members="p.member_preview"
+                  :current-user-id="authState.user?.id"
+                  :size="22"
+                  :max-count="4"
+                  :interactive="false"
+                  :total-count="p.member_count"
+                />
+                <CountBadge :total="p.todo_total" :pending="p.todo_pending" size="sm" />
+              </div>
               <div class="project-card-footer">
                 <button class="btn-link enter-link" @click.stop="openProject(p)">进入 →</button>
-                <span v-if="p.member_count > 1" class="member-count" :title="`${p.member_count} 人协作`">
-                  {{ p.member_count }} 人
-                </span>
                 <div class="project-card-actions" @click.stop>
                   <button
                     v-if="canManageProject(p)"
@@ -1032,6 +1089,8 @@ onBeforeUnmount(() => {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
   margin-bottom: 1rem;
 }
 .app-header h1 {
@@ -1044,6 +1103,27 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 0.75rem;
   color: #666;
+}
+.user-me {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  border: 0;
+  background: none;
+  padding: 0.1rem 0.2rem;
+  border-radius: 999px;
+  cursor: pointer;
+  color: #4a5568;
+  font-size: 0.85rem;
+  max-width: 160px;
+}
+.user-me:hover {
+  background: #eef2f7;
+}
+.user-me-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .btn-link {
   background: none;
@@ -1340,12 +1420,23 @@ onBeforeUnmount(() => {
   overflow: hidden;
   word-break: break-word;
 }
+.project-card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+  margin-top: auto;
+  padding-top: 0.55rem;
+  min-width: 0;
+}
+.project-card-meta .count-badge {
+  margin-left: auto;
+}
 .project-card-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: auto;
-  padding-top: 0.5rem;
+  padding-top: 0.35rem;
 }
 .enter-link {
   font-size: 0.8rem;
